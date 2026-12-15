@@ -51,6 +51,7 @@ class DevicePlatform(StrEnum):
 
     ANDROID = "android"
     IOS = "ios"
+    HARMONYOS = "harmonyos"
 
 
 class DeviceContext(BaseModel):

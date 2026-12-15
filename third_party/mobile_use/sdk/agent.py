@@ -122,8 +122,18 @@ class AgentBase:
     ):
         target_dev = device_serial or device_id
         if target_dev:
+            from artemis.drivers.harmonyos.harmonyos_driver import HARMONY_SERIAL_PREFIX
+            from artemis.drivers.ios.ios_driver import IOS_SERIAL_PREFIX
+
+            platform = (
+                DevicePlatform.IOS
+                if target_dev.startswith(IOS_SERIAL_PREFIX)
+                else DevicePlatform.HARMONYOS
+                if target_dev.startswith(HARMONY_SERIAL_PREFIX)
+                else DevicePlatform.ANDROID
+            )
             self._config = self._config.model_copy(
-                update={"device_id": target_dev, "device_platform": DevicePlatform.ANDROID}
+                update={"device_id": target_dev, "device_platform": platform}
             )
 
         return await self._init_internal(
@@ -139,8 +149,13 @@ class AgentBase:
         retry_wait_seconds: int = 5,
     ):
 
+        if os.environ.get("ARTEMIS_CLOUD_MODE") == "1" and self._config.device_platform in (
+            DevicePlatform.IOS,
+            DevicePlatform.HARMONYOS,
+        ):
+            raise AgentError("USB iOS and HarmonyOS devices require local mode")
         if (
-            self._config.device_platform != DevicePlatform.IOS
+            self._config.device_platform not in (DevicePlatform.IOS, DevicePlatform.HARMONYOS)
             and os.environ.get("ARTEMIS_CLOUD_MODE") != "1"
             and not which("adb")
         ):
@@ -167,12 +182,18 @@ class AgentBase:
             logger.error(error_msg)
             raise DeviceNotFoundError(error_msg)
 
+        if platform in (DevicePlatform.IOS, DevicePlatform.HARMONYOS):
+            self._config = self._config.model_copy(update={"video_recording_tools_enabled": False})
+
         # Initialize clients
-        device_label = "USB iPhone" if platform == DevicePlatform.IOS else "Android device"
+        device_label = {
+            DevicePlatform.IOS: "USB iPhone",
+            DevicePlatform.HARMONYOS: "USB HarmonyOS device",
+        }.get(platform, "Android device")
         publish_startup_progress(
             "device_check", f"Checking the {device_label}", session_id=self._session_id
         )
-        if platform == DevicePlatform.IOS:
+        if platform in (DevicePlatform.IOS, DevicePlatform.HARMONYOS):
             self._adb_client = None
             self._ui_adb_client = None
         elif os.environ.get("ARTEMIS_CLOUD_MODE") != "1":
@@ -527,15 +548,17 @@ class AgentBase:
                 self._prepare_tracing(task=task, context=context)
                 self._prepare_output_files(task=task)
                 is_ios = context.device.mobile_platform == DevicePlatform.IOS
-                if is_ios:
+                is_harmonyos = context.device.mobile_platform == DevicePlatform.HARMONYOS
+                if is_ios or is_harmonyos:
                     from artemis.drivers.factory import get_driver
                     from artemis.drivers.ios.ios_driver import IOSDeviceDriver
                     from artemis.mcp.actuators.adb import AdbActuator
 
                     driver = get_driver(context)
-                    if not isinstance(driver, IOSDeviceDriver):
-                        raise RuntimeError("The selected USB iPhone requires the iOS driver")
-                    await driver.check_input()
+                    if is_ios:
+                        if not isinstance(driver, IOSDeviceDriver):
+                            raise RuntimeError("The selected USB iPhone requires the iOS driver")
+                        await driver.check_input()
                     shot = await driver.get_screen_data()
                     context.device.device_width = shot.width
                     context.device.device_height = shot.height
@@ -548,12 +571,12 @@ class AgentBase:
                     "environment", "Preparing the device environment", session_id=str(sess_id)
                 )
                 await self._prepare_app_installation(task=task)
-                if not is_ios:
+                if not (is_ios or is_harmonyos):
                     await self._prepare_device_environment(context=context)
                 await self._prepare_app_lock(task=task, context=context)
                 async with context:
                     recording_started = False
-                    if self._config.video_recording_tools_enabled and not is_ios:
+                    if self._config.video_recording_tools_enabled and not (is_ios or is_harmonyos):
                         try:
                             controller = get_controller(context)
 
@@ -845,6 +868,14 @@ class AgentBase:
         if not self._initialized:
             raise AgentNotInitializedError()
 
+        if self._device_context.mobile_platform in (DevicePlatform.IOS, DevicePlatform.HARMONYOS):
+            import io
+            from artemis.drivers.factory import create_driver
+
+            context = ArtemisContext(device=self._device_context)
+            data = await create_driver(context).get_screen_data()
+            return Image.open(io.BytesIO(data.screenshot_bytes))
+
         # Use ADB to capture screenshot
         logger.info("Capturing screenshot from local Android device")
         if not self._adb_client:
@@ -1028,10 +1059,16 @@ class AgentBase:
     ) -> DeviceContext:
 
         host_platform = system()
-        if platform == DevicePlatform.IOS:
-            from artemis.drivers.ios.ios_driver import IOSDeviceDriver
+        if platform in (DevicePlatform.IOS, DevicePlatform.HARMONYOS):
+            if platform == DevicePlatform.IOS:
+                from artemis.drivers.ios.ios_driver import IOSDeviceDriver
 
-            await IOSDeviceDriver(device_id, 0, 0).connect()
+                driver = IOSDeviceDriver(device_id, 0, 0)
+            else:
+                from artemis.drivers.harmonyos.harmonyos_driver import HarmonyOSDeviceDriver
+
+                driver = HarmonyOSDeviceDriver(device_id, 0, 0)
+            await driver.connect()
             return DeviceContext(
                 host_platform=host_platform.upper(),
                 mobile_platform=platform,

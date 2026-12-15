@@ -346,27 +346,39 @@ export class HomeComponent implements OnInit, OnDestroy {
   });
 
   // Computed helper states delegating to SystemService
-  public setupPlatform = signal<'android' | 'ios'>('android');
+  public setupPlatform = signal<'android' | 'ios' | 'harmonyos'>('android');
   public taskDevices = signal<TaskDevice[]>([]);
   public taskDeviceError = signal<string | null>(null);
   public iosUsbSupport = signal<TaskDeviceReport['ios_usb_support']>(undefined);
+  public harmonyosUsbSupport = signal<TaskDeviceReport['harmonyos_usb_support']>(undefined);
+  public harmonyosError = signal<string | null>(null);
   public isRefreshingDevices = signal(false);
   public iosDevices = computed(() => this.taskDevices().filter(device => device.platform === 'ios'));
   public isIosDeviceReady = computed(() => this.iosDevices().some(device => device.state === 'device'));
+  public harmonyosDevices = computed(() => this.taskDevices().filter(device => device.platform === 'harmonyos'));
+  public isHarmonyosDeviceReady = computed(() =>
+    this.harmonyosDevices().some(device => device.state === 'device' && !device.is_busy)
+  );
   public readonly iosHelperCommands = [
     'mkdir -p "$HOME/.local/bin" && go -C artemis/drivers/ios/helper build -o "$HOME/.local/bin/artemis-ios" .',
     'ARTEMIS_IOS_HELPER="$HOME/.local/bin/artemis-ios" uv run artemis restart'
   ];
   public selectedTaskSerial = signal('');
+  public selectedHarmonyosDevice = computed(() => this.harmonyosDevices().find(
+    device => device.serial === this.selectedTaskSerial()
+  ));
   private isCoreReady = computed(() => this.pythonProbe()?.status === 'pass' && this.configProbe()?.status === 'pass');
-  public isSetupReady = computed(() => this.setupPlatform() === 'ios'
-    ? this.isCoreReady() && this.isCredentialsReady() && this.isIosDeviceReady()
-    : this.systemService.isReady());
+  public isSetupReady = computed(() => {
+    if (this.setupPlatform() === 'android') return this.systemService.isReady();
+    const deviceReady = this.setupPlatform() === 'ios' ? this.isIosDeviceReady() : this.isHarmonyosDeviceReady();
+    return this.isCoreReady() && this.isCredentialsReady() && deviceReady;
+  });
   public canLaunchTask = computed(() => {
     const serial = this.selectedTaskSerial();
     if (!serial) return this.systemService.isReady();
     const device = this.taskDevices().find(item => item.serial === serial);
     if (!device || device.state !== 'device') return false;
+    if (device.platform === 'harmonyos' && device.is_busy) return false;
     return this.isCoreReady() && this.isCredentialsReady();
   });
   public isReady = computed(() => this.activeTab() === 'diagnostics' ? this.isSetupReady() : this.canLaunchTask());
@@ -388,7 +400,7 @@ export class HomeComponent implements OnInit, OnDestroy {
   public toolchainProbe = computed(() => this.systemService.toolchainProbe());
 
   // Step-level readiness
-  public isEnvironmentReady = computed(() => this.setupPlatform() === 'ios'
+  public isEnvironmentReady = computed(() => this.setupPlatform() !== 'android'
     ? this.isCoreReady() : this.systemService.isEnvironmentReady());
   public isCredentialsReady = computed(() => this.systemService.isCredentialsReady());
   public isSkipCredentialsCheck = computed(() => this.systemService.isSkipCredentialsCheck());
@@ -544,7 +556,7 @@ export class HomeComponent implements OnInit, OnDestroy {
   private focusListener = () => {
     // Silently re-check environment when user returns to the browser tab
     this.systemService.fetchReadiness().subscribe();
-    if (this.activeTab() === 'launcher' || this.setupPlatform() === 'ios') this.refreshTaskDevices();
+    if (this.activeTab() === 'launcher' || this.setupPlatform() !== 'android') this.refreshTaskDevices();
   };
 
   constructor() {
@@ -594,25 +606,31 @@ export class HomeComponent implements OnInit, OnDestroy {
     this.activeTab.set(tab);
     if (tab === 'diagnostics') {
       if (this.selectedTaskSerial().startsWith('ios:')) this.setupPlatform.set('ios');
+      if (this.selectedTaskSerial().startsWith('harmonyos:')) this.setupPlatform.set('harmonyos');
       this.systemService.fetchReadiness().subscribe();
       this.systemService.fetchModelConfigEnv().subscribe();
     }
-    if (tab === 'launcher' || this.setupPlatform() === 'ios') this.refreshTaskDevices();
+    if (tab === 'launcher' || this.setupPlatform() !== 'android') this.refreshTaskDevices();
   }
 
-  public selectSetupPlatform(platform: 'android' | 'ios'): void {
+  public selectSetupPlatform(platform: 'android' | 'ios' | 'harmonyos'): void {
     this.setupPlatform.set(platform);
-    if (platform === 'ios') this.refreshTaskDevices();
+    if (platform !== 'android') this.refreshTaskDevices();
   }
 
   public openIosSetup(): void {
-    this.setupPlatform.set('ios');
     this.setTab('diagnostics');
+    this.selectSetupPlatform('ios');
+  }
+
+  public openHarmonyosSetup(): void {
+    this.setTab('diagnostics');
+    this.selectSetupPlatform('harmonyos');
   }
 
   public launchFromSetup(serial?: string): void {
     if (serial) this.selectedTaskSerial.set(serial);
-    else if (this.selectedTaskSerial().startsWith('ios:')) this.selectedTaskSerial.set('');
+    else if (this.selectedTaskSerial().startsWith('ios:') || this.selectedTaskSerial().startsWith('harmonyos:')) this.selectedTaskSerial.set('');
     this.setTab('launcher');
   }
 
@@ -626,6 +644,11 @@ export class HomeComponent implements OnInit, OnDestroy {
     }
   }
 
+  public harmonyosDeviceStatus(device: TaskDevice): string {
+    if (device.state === 'device') return device.is_busy ? 'Busy' : 'Ready';
+    return `Not ready: ${device.state}. Unlock and authorize USB debugging, then refresh.`;
+  }
+
   public refreshTaskDevices(): void {
     if (this.isRefreshingDevices()) return;
     this.isRefreshingDevices.set(true);
@@ -634,12 +657,16 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.taskDevices.set(report.devices);
         this.iosUsbSupport.set(report.ios_usb_support);
         this.taskDeviceError.set(report.ios_error ?? null);
+        this.harmonyosUsbSupport.set(report.harmonyos_usb_support);
+        this.harmonyosError.set(report.harmonyos_error ?? null);
         this.isRefreshingDevices.set(false);
       },
       error: () => {
         this.taskDevices.set([]);
         this.iosUsbSupport.set(undefined);
         this.taskDeviceError.set('Could not refresh connected devices.');
+        this.harmonyosUsbSupport.set(undefined);
+        this.harmonyosError.set('Could not refresh connected devices.');
         this.isRefreshingDevices.set(false);
       }
     });

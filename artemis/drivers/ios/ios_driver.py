@@ -19,7 +19,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
         self._device_id = device_id
         self._size = (width, height)
         self._helper = os.environ.get("ARTEMIS_IOS_HELPER", "artemis-ios")
-        self.accessibility_enabled = os.environ.get("ARTEMIS_IOS_ACCESSIBILITY") == "1"
+        self.accessibility_enabled = os.environ.get("ARTEMIS_IOS_ACCESSIBILITY", "1") == "1"
 
     @property
     def device_id(self) -> str:
@@ -104,11 +104,13 @@ class IOSDeviceDriver(BaseDeviceDriver):
         shot = await self._call("screenshot")
         self._size = (shot["width"], shot["height"])
         elements = []
+        hierarchy_ok = True
         if self.accessibility_enabled:
             try:
                 elements = await self.get_accessibility_elements(screenshot_size=self._size)
             except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
                 logger.warning(f"iOS accessibility unavailable; continuing with screenshot: {exc}")
+                hierarchy_ok = False
         data = ScreenData(
             screenshot_bytes=base64.b64decode(shot["png_base64"], validate=True),
             screenshot_base64=shot["png_base64"],
@@ -116,6 +118,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
             height=shot["height"],
             platform="ios",
             ui_elements=elements,
+            hierarchy_ok=hierarchy_ok,
         )
         return data
 

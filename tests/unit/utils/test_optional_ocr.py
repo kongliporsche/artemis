@@ -183,3 +183,39 @@ async def test_perception_node_runs_smoothly_without_ocr():
         assert len(update["latest_ui_hierarchy"]) == 1
         assert update["latest_ui_hierarchy"][0]["text"] == "Login"
         assert update["operator_raw_data"]["ocr_results"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "elements", "ocr_expected"),
+    [
+        ("ios", [{"text": "Search", "bounds": "[0,0][100,100]"}], False),
+        ("harmonyos", [{"content-desc": "Search", "bounds": "[0,0][100,100]"}], False),
+        ("harmonyos", [{"hint": "Search", "bounds": "[0,0][100,100]"}], False),
+        ("ios", [], True),
+        ("harmonyos", [{"resource-id": "button", "bounds": "[0,0][100,100]"}], True),
+        ("android", [{"text": "Search", "bounds": "[0,0][100,100]"}], True),
+    ],
+)
+async def test_perception_prioritizes_mobile_accessibility_text(platform, elements, ocr_expected):
+    with (
+        patch("artemis.graph.perception.is_ocr_configured", return_value=True),
+        patch("artemis.graph.perception.UnifiedMobileController") as controller_cls,
+        patch("artemis.graph.perception._should_skip_settling", return_value=True),
+        patch("artemis.graph.perception._detect_status_bar_height", return_value=0),
+        patch("artemis.graph.perception.perform_ocr", new_callable=AsyncMock) as ocr,
+    ):
+        screen = MagicMock(
+            base64="ZHVtbXk=", width=1080, height=2400, platform=platform, elements=elements
+        )
+        controller_cls.return_value.get_screen_data = AsyncMock(return_value=screen)
+        ocr.return_value = []
+        ctx = MagicMock()
+        ctx.data_engine.current_step_id = "step_1"
+        state = MagicMock(spec=State)
+        state.structured_decisions = []
+
+        update = await perception_node(state, ctx)
+
+    assert ocr.await_count == int(ocr_expected)
+    assert update["operator_raw_data"]["xml_hierarchy"] == elements

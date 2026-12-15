@@ -97,12 +97,23 @@ class Agent(AgentBase):
         )
         self._session_id: str | None = str(raw_sid).strip() if raw_sid else None
         target_dev = device_serial or device_id
+        if target_dev:
+            from artemis.drivers.harmonyos.harmonyos_driver import HARMONY_SERIAL_PREFIX
+            from artemis.drivers.ios.ios_driver import IOS_SERIAL_PREFIX
+
+            target_platform = (
+                DevicePlatform.IOS
+                if target_dev.startswith(IOS_SERIAL_PREFIX)
+                else DevicePlatform.HARMONYOS
+                if target_dev.startswith(HARMONY_SERIAL_PREFIX)
+                else DevicePlatform.ANDROID
+            )
         if config is None:
             from artemis.sdk.builders import Builders
 
             builder = Builders.AgentConfig
             if target_dev:
-                builder.for_device(DevicePlatform.ANDROID, target_dev)
+                builder.for_device(target_platform, target_dev)
             if concurrency_mode:
                 builder.with_concurrency_mode(concurrency_mode)
             if max_concurrency is not None:
@@ -113,7 +124,7 @@ class Agent(AgentBase):
             updates = {}
             if target_dev:
                 updates["device_id"] = target_dev
-                updates["device_platform"] = DevicePlatform.ANDROID
+                updates["device_platform"] = target_platform
             if concurrency_mode:
                 updates["concurrency_mode"] = str(concurrency_mode).strip().lower()
             if max_concurrency is not None:
