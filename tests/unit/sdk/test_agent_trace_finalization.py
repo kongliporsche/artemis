@@ -64,6 +64,46 @@ async def test_device_context_uses_adb_size_without_starting_ui_client():
 
 
 @pytest.mark.asyncio
+async def test_harmony_device_context_connects_without_adb(monkeypatch):
+    from artemis.drivers.harmonyos.harmonyos_driver import HarmonyOSDeviceDriver
+
+    connect = AsyncMock()
+    monkeypatch.setattr(HarmonyOSDeviceDriver, "connect", connect)
+    agent = object.__new__(Agent)
+    agent._adb_client = None
+
+    context = await agent._get_device_context("harmonyos:usb123", DevicePlatform.HARMONYOS)
+
+    connect.assert_awaited_once()
+    assert context.mobile_platform == DevicePlatform.HARMONYOS
+    assert context.device_id == "harmonyos:usb123"
+
+
+def test_agent_identifies_explicit_harmony_serial():
+    agent = Agent(device_serial="harmonyos:usb123")
+    assert agent._config.device_platform == DevicePlatform.HARMONYOS
+    assert agent._config.device_id == "harmonyos:usb123"
+
+
+@pytest.mark.asyncio
+async def test_harmony_initialization_does_not_require_adb(monkeypatch):
+    from artemis.drivers.harmonyos.harmonyos_driver import HarmonyOSDeviceDriver
+
+    monkeypatch.delenv("ARTEMIS_CLOUD_MODE", raising=False)
+    monkeypatch.setattr("third_party.mobile_use.sdk.agent.which", lambda _: None)
+    monkeypatch.setattr(HarmonyOSDeviceDriver, "connect", AsyncMock())
+    agent = Agent(device_serial="harmonyos:usb123")
+    agent._prewarm_llm_connections = AsyncMock()
+
+    assert await agent.init()
+    assert agent._adb_client is None
+    assert agent._ui_adb_client is None
+    assert agent._device_context.mobile_platform == DevicePlatform.HARMONYOS
+    assert not agent._config.video_recording_tools_enabled
+    await agent.clean()
+
+
+@pytest.mark.asyncio
 async def test_task_that_never_acquires_queue_does_not_create_trace_session():
     agent = Agent()
     agent._initialized = True

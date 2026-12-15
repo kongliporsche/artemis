@@ -147,14 +147,23 @@ async def execute_task(
 
     if target_serial:
         from artemis.context import DevicePlatform
+        from artemis.drivers.harmonyos.harmonyos_driver import HARMONY_SERIAL_PREFIX
         from artemis.drivers.ios.ios_driver import IOS_SERIAL_PREFIX
 
         is_ios = target_serial.startswith(IOS_SERIAL_PREFIX)
-        config.for_device(DevicePlatform.IOS if is_ios else DevicePlatform.ANDROID, target_serial)
-        if is_ios:
+        is_harmonyos = target_serial.startswith(HARMONY_SERIAL_PREFIX)
+        platform = (
+            DevicePlatform.IOS
+            if is_ios
+            else DevicePlatform.HARMONYOS
+            if is_harmonyos
+            else DevicePlatform.ANDROID
+        )
+        config.for_device(platform, target_serial)
+        if is_ios or is_harmonyos:
             if app_path or locked_app_package:
                 raise ValueError(
-                    "iOS requires a preinstalled app; APK install and app lock are Android-only."
+                    "This device requires a preinstalled app; APK install and app lock are Android-only."
                 )
             config.with_video_recording_tools(enabled=False)
 
@@ -286,7 +295,7 @@ def run_command(
         typer.Option(
             "--device-serial",
             "-s",
-            help="Target a device by Android serial or ios:<CoreDevice identifier>.",
+            help="Target an Android serial, ios:<identifier>, or harmonyos:<HDC target>.",
         ),
     ] = None,
     session_id: Annotated[

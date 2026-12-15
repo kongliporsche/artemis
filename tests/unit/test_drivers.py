@@ -47,7 +47,7 @@ async def test_ios_standalone_accessibility_does_not_depend_on_initial_dimension
 
 @pytest.mark.asyncio
 async def test_ios_screenshot_keeps_image_when_accessibility_dimensions_differ(monkeypatch):
-    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    monkeypatch.delenv("ARTEMIS_IOS_ACCESSIBILITY", raising=False)
     driver = IOSDeviceDriver("ios:test", 1080, 2400)
     helper = AsyncMock(
         side_effect=[
@@ -61,6 +61,31 @@ async def test_ios_screenshot_keeps_image_when_accessibility_dimensions_differ(m
 
     assert result.screenshot_base64 == _ONE_PIXEL_PNG
     assert result.ui_elements == []
+    assert not result.hierarchy_ok
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_ios_accessibility_defaults_to_enabled_and_can_be_disabled(monkeypatch, enabled):
+    if enabled:
+        monkeypatch.delenv("ARTEMIS_IOS_ACCESSIBILITY", raising=False)
+    else:
+        monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "0")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    elements = [{"text": "Search", "bounds": "[15,30][315,120]"}]
+    responses = [{"width": 1179, "height": 2556, "png_base64": _ONE_PIXEL_PNG}]
+    if enabled:
+        responses.append({"width": 1179, "height": 2556, "elements": elements})
+    helper = AsyncMock(side_effect=responses)
+    monkeypatch.setattr(driver, "_call", helper)
+
+    result = await driver.get_screen_data()
+
+    assert result.ui_elements == (elements if enabled else [])
+    assert result.hierarchy_ok
+    assert [call.args[0] for call in helper.await_args_list] == (
+        ["screenshot", "accessibility"] if enabled else ["screenshot"]
+    )
 
 
 @pytest.mark.asyncio

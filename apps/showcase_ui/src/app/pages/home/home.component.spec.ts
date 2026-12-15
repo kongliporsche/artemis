@@ -19,7 +19,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { AgentService, TaskDevice } from '../../services/agent.service';
 import { SystemService } from '../../services/system.service';
@@ -121,5 +121,74 @@ describe('HomeComponent setup', () => {
     expect(component.selectedTaskSerial()).toBe(phone.serial);
     expect(component.canLaunchTask()).toBeTrue();
     expect(systemService.isReady).not.toHaveBeenCalled();
+  });
+
+  it('opens HarmonyOS setup when HDC is missing', () => {
+    spyOn(TestBed.inject(AgentService), 'listTaskDevices').and.returnValue(
+      of({ devices: [], harmonyos_usb_support: 'hdc_missing' })
+    );
+    const fixture = TestBed.createComponent(HomeComponent);
+    fixture.detectChanges();
+    const page: HTMLElement = fixture.nativeElement;
+    Array.from(page.querySelectorAll('button')).find(button => button.textContent.includes('Set up HarmonyOS USB'))?.click();
+    fixture.detectChanges();
+
+    expect(page.textContent).toContain('HarmonyOS NEXT USB Device Connection');
+    expect(page.textContent).toContain('HDC not found');
+    expect(page.textContent).toContain('live video and recording are not available');
+    expect(page.textContent).not.toContain('Android Platform-Tools');
+  });
+
+  it('launches the selected ready HarmonyOS device without Android prerequisites and rejects busy or missing devices', () => {
+    const phone: TaskDevice = { serial: 'harmonyos:test', platform: 'harmonyos', state: 'device', model: 'Phone', is_busy: false };
+    const list = spyOn(TestBed.inject(AgentService), 'listTaskDevices').and.returnValue(
+      of({ devices: [phone], harmonyos_usb_support: 'available' })
+    );
+    const component = TestBed.createComponent(HomeComponent).componentInstance;
+    component.openHarmonyosSetup();
+    expect(component.isSetupReady()).toBeTrue();
+    component.launchFromSetup(phone.serial);
+    expect(component.selectedTaskSerial()).toBe(phone.serial);
+    expect(component.canLaunchTask()).toBeTrue();
+    expect(systemService.isReady).not.toHaveBeenCalled();
+
+    list.and.returnValue(of({ devices: [{ ...phone, is_busy: true }], harmonyos_usb_support: 'available' }));
+    component.refreshTaskDevices();
+    expect(component.canLaunchTask()).toBeFalse();
+    list.and.returnValue(of({ devices: [{ ...phone, state: 'unauthorized' }], harmonyos_usb_support: 'available' }));
+    component.refreshTaskDevices();
+    expect(component.canLaunchTask()).toBeFalse();
+    expect(component.harmonyosDeviceStatus(component.harmonyosDevices()[0])).toContain('unauthorized');
+    list.and.returnValue(of({ devices: [], harmonyos_usb_support: 'available' }));
+    component.refreshTaskDevices();
+    expect(component.selectedTaskSerial()).toBe(phone.serial);
+    expect(component.canLaunchTask()).toBeFalse();
+  });
+
+  it('keeps HarmonyOS discovery errors separate from iOS results and reports refresh failures', () => {
+    const iphone: TaskDevice = { serial: 'ios:test', platform: 'ios', state: 'device', model: 'iPhone', is_busy: false };
+    const list = spyOn(TestBed.inject(AgentService), 'listTaskDevices').and.returnValue(
+      of({ devices: [iphone], ios_usb_support: 'available', harmonyos_usb_support: 'available', harmonyos_error: 'HDC failed' })
+    );
+    const component = TestBed.createComponent(HomeComponent).componentInstance;
+    component.refreshTaskDevices();
+    expect(component.isIosDeviceReady()).toBeTrue();
+    expect(component.taskDeviceError()).toBeNull();
+    expect(component.harmonyosError()).toBe('HDC failed');
+
+    list.and.returnValue(throwError(() => new Error('offline')));
+    component.refreshTaskDevices();
+    expect(component.harmonyosError()).toBe('Could not refresh connected devices.');
+    expect(component.isRefreshingDevices()).toBeFalse();
+  });
+
+  it('switches between USB setup guides even with another platform selected', () => {
+    const component = TestBed.createComponent(HomeComponent).componentInstance;
+    component.selectedTaskSerial.set('harmonyos:test');
+    component.openIosSetup();
+    expect(component.setupPlatform()).toBe('ios');
+    component.selectedTaskSerial.set('ios:test');
+    component.openHarmonyosSetup();
+    expect(component.setupPlatform()).toBe('harmonyos');
   });
 });

@@ -58,6 +58,7 @@ class ScreenData(BaseModel):
     ui_elements: list[dict[str, Any]] = Field(
         default_factory=list, description="Parsed element node list"
     )
+    hierarchy_ok: bool = Field(default=True, description="Whether hierarchy retrieval succeeded")
     width: int = Field(default=1080, description="Device screen width in pixels")
     height: int = Field(default=2400, description="Device screen height in pixels")
     timestamp: float = Field(default_factory=time.time, description="Capture timestamp")

@@ -24,6 +24,7 @@ class ScreenDataResponse(BaseModel):
     elements: list[dict[str, Any]] = Field(
         default_factory=list, description="Parsed UI hierarchy elements"
     )
+    hierarchy_ok: bool = Field(default=True, description="Whether hierarchy retrieval succeeded")
     width: int = Field(default=1080, description="Device screen width in pixels")
     height: int = Field(default=2400, description="Device screen height in pixels")
     platform: str = Field(default="android", description="Platform identifier")

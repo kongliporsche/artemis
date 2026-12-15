@@ -27,6 +27,8 @@ from artemis.core.diagnostics.schema import (
     ProbeStatus,
 )
 from artemis.runtime.device_pool import DeviceStatus
+from apps.admin_console.services.task_queue_service import TaskQueueService
+from artemis.runtime.adb_endpoint import AdbEndpoint
 
 
 @pytest.mark.asyncio
@@ -44,13 +46,20 @@ async def test_device_list_explains_ios_setup_without_hiding_android(
 ):
     device_pool = import_module("artemis.runtime.device_pool")
     monkeypatch.setattr(device_pool, "sys", SimpleNamespace(platform=host))
-    monkeypatch.setattr(device_pool, "shutil", SimpleNamespace(which=lambda binary: binary if helper else None))
+    monkeypatch.setattr(
+        device_pool, "shutil", SimpleNamespace(which=lambda binary: binary if helper else None)
+    )
     monkeypatch.setenv("ARTEMIS_CLOUD_MODE", cloud)
     monkeypatch.setattr(
-        tasks.device_pool, "list_devices_async", AsyncMock(return_value=[DeviceStatus("pixel", "device")])
+        tasks.device_pool,
+        "list_devices_async",
+        AsyncMock(return_value=[DeviceStatus("pixel", "device")]),
     )
     discover = AsyncMock(side_effect=RuntimeError("Xcode devicectl unavailable"))
     monkeypatch.setattr(device_pool.IOSDeviceDriver, "list_devices", discover)
+    monkeypatch.setattr(
+        tasks.device_pool, "list_harmonyos_devices_async", AsyncMock(return_value=[])
+    )
 
     report = await tasks.list_devices()
 
@@ -62,6 +71,116 @@ async def test_device_list_explains_ios_setup_without_hiding_android(
     else:
         discover.assert_not_awaited()
         assert "ios_error" not in report
+
+
+@pytest.mark.asyncio
+async def test_harmony_discovery_failure_does_not_hide_other_platforms(monkeypatch):
+    monkeypatch.setattr(tasks.device_pool, "ios_usb_support", lambda: "available")
+    monkeypatch.setattr(tasks.device_pool, "harmonyos_usb_support", lambda: "available")
+    monkeypatch.setattr(
+        tasks.device_pool,
+        "list_devices_async",
+        AsyncMock(return_value=[DeviceStatus("pixel", "device")]),
+    )
+    monkeypatch.setattr(
+        tasks.device_pool,
+        "list_ios_devices_async",
+        AsyncMock(return_value=[DeviceStatus("ios:phone", "device", platform="ios")]),
+    )
+    monkeypatch.setattr(
+        tasks.device_pool,
+        "list_harmonyos_devices_async",
+        AsyncMock(side_effect=RuntimeError("HDC failed")),
+    )
+
+    report = await tasks.list_devices()
+
+    assert [device["serial"] for device in report["devices"]] == ["pixel", "ios:phone"]
+    assert report["harmonyos_error"] == "HDC failed"
+
+
+@pytest.mark.asyncio
+async def test_harmony_discovery_preserves_status_and_lock_owner(monkeypatch):
+    from artemis.runtime.device_pool import DeviceExecutionLock, DevicePool, HarmonyOSDeviceDriver
+
+    pool = DevicePool()
+    monkeypatch.setattr(pool, "harmonyos_usb_support", lambda: "available")
+    monkeypatch.setattr(
+        HarmonyOSDeviceDriver,
+        "list_devices",
+        AsyncMock(
+            return_value=[{"id": "usb123", "state": "device", "name": "Phone", "version": "5"}]
+        ),
+    )
+    owner = SimpleNamespace(pid=12, description="task", session_id="s", acquired_at="now")
+    key = DeviceExecutionLock._normalize_lock_id("harmonyos:usb123", AdbEndpoint.local().identity)
+    monkeypatch.setattr(DeviceExecutionLock, "get_active_owners", lambda: {key: owner})
+
+    devices = await pool.list_harmonyos_devices_async()
+
+    assert len(devices) == 1
+    assert devices[0].serial == "harmonyos:usb123"
+    assert devices[0].platform == "harmonyos"
+    assert devices[0].state == "device"
+    assert devices[0].is_busy
+
+
+@pytest.mark.asyncio
+async def test_harmony_task_skips_android_readiness(monkeypatch):
+    probe = AsyncMock()
+    enqueue = AsyncMock(return_value={"status": "queued", "tasks": []})
+    monkeypatch.setattr(tasks.readiness_engine, "run_device_submission_probe", probe)
+    monkeypatch.setattr(tasks.task_queue_service, "enqueue_tasks", enqueue)
+    monkeypatch.setattr(tasks.state, "queue_items", [])
+    monkeypatch.setattr(tasks.state, "active_connections", {})
+    monkeypatch.setattr(tasks.session_repo, "get_session_by_id", lambda _: None)
+
+    result = await tasks.run_task(
+        RunRequest(goal="Open settings", device_serial="harmonyos:usb123")
+    )
+
+    assert result["status"] == "queued"
+    probe.assert_not_awaited()
+    assert enqueue.await_args.kwargs["device_serial"] == "harmonyos:usb123"
+
+
+@pytest.mark.asyncio
+async def test_harmony_task_rejects_android_apk(monkeypatch):
+    monkeypatch.setattr(tasks.state, "queue_items", [])
+    monkeypatch.setattr(tasks.session_repo, "get_session_by_id", lambda _: None)
+    with pytest.raises(HTTPException, match="Android-only"):
+        await tasks.run_task(
+            RunRequest(goal="Open app", device_serial="harmonyos:usb123", app_path="app.apk")
+        )
+
+
+@pytest.mark.asyncio
+async def test_harmony_queue_requires_the_selected_device(monkeypatch):
+    discover = AsyncMock(
+        return_value=[DeviceStatus("harmonyos:other", "device", platform="harmonyos")]
+    )
+    monkeypatch.setattr(tasks.device_pool, "list_harmonyos_devices_async", discover)
+    monkeypatch.setattr(
+        tasks.device_pool,
+        "validate_explicit_serial_async",
+        AsyncMock(side_effect=AssertionError("Must not use ADB")),
+    )
+
+    rejection = await TaskQueueService._reject_unavailable_device("harmonyos:missing")
+
+    assert rejection is not None
+    assert "not connected" in rejection["error"]
+
+
+def test_harmony_queue_uses_local_lock_scope():
+    target = TaskQueueService._task_target(
+        {
+            "device_serial": "harmonyos:usb123",
+            "adb_endpoint": AdbEndpoint.create("remote.example", 5037).to_dict(),
+        }
+    )
+    assert target.endpoint == AdbEndpoint.local()
+    assert target.serial == "harmonyos:usb123"
 
 
 @pytest.mark.asyncio

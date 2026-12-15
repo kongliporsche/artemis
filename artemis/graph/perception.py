@@ -171,8 +171,13 @@ async def perception_node(state: State, ctx: ArtemisContext) -> dict:
 
     # 3. Perform OCR (if configured, else fallback to pure XML layout)
     ocr_results = []
-    if device_data.platform == "ios" and xml_hierarchy:
-        logger.debug("Using iOS accessibility elements without OCR.")
+    has_accessible_text = any(
+        isinstance(element.get(key), str) and element[key].strip()
+        for element in xml_hierarchy
+        for key in ("text", "content-desc", "hint")
+    )
+    if device_data.platform in ("ios", "harmonyos") and has_accessible_text:
+        logger.debug(f"Using {device_data.platform} accessibility elements without OCR.")
     elif is_ocr_configured():
         screen_height = device_data.height
         status_bar_height = _detect_status_bar_height(xml_hierarchy, screen_height)

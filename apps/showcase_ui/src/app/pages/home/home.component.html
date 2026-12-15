@@ -81,6 +81,9 @@
           <button type="button" [attr.aria-pressed]="setupPlatform() === 'ios'" (click)="selectSetupPlatform('ios')">
             iOS USB
           </button>
+          <button type="button" [attr.aria-pressed]="setupPlatform() === 'harmonyos'" (click)="selectSetupPlatform('harmonyos')">
+            HarmonyOS NEXT USB
+          </button>
         </div>
 
 <!-- =================================================================== -->
@@ -100,7 +103,7 @@
       <div class="step-title-row">
         <h3 class="step-title">System & Environment</h3>
       </div>
-      <p class="step-desc">{{ setupPlatform() === 'ios' ? 'Python runtime and Artemis configuration' : 'Core tools, Android debug bridge, and video recording runtime' }}</p>
+      <p class="step-desc">{{ setupPlatform() !== 'android' ? 'Python runtime and Artemis configuration' : 'Core tools, Android debug bridge, and video recording runtime' }}</p>
     </div>
 
     <button
@@ -1689,6 +1692,60 @@
           </div>
         </div>
 
+        } @else if (setupPlatform() === 'harmonyos') {
+          <div class="guide-card" [class.card-pass]="isHarmonyosDeviceReady()" [class.card-warn]="!isHarmonyosDeviceReady()">
+            <div class="guide-card-header">
+              <div class="step-badge" [class.step-pass]="isHarmonyosDeviceReady()">
+                @if (isHarmonyosDeviceReady()) {
+                  <span class="material-symbols-outlined step-check-icon">check</span>
+                } @else { <span>3</span> }
+              </div>
+              <div class="step-info">
+                <h3 class="step-title">HarmonyOS NEXT USB Device Connection</h3>
+                <p class="step-desc">Connect a HarmonyOS NEXT device by USB to the Mac running Artemis locally.</p>
+              </div>
+              <button type="button" class="btn-header-action" [disabled]="isRefreshingDevices()" (click)="refreshTaskDevices()">
+                <span class="material-symbols-outlined" [class.spinning]="isRefreshingDevices()">refresh</span>
+                {{ isRefreshingDevices() ? 'Checking…' : 'Refresh Devices' }}
+              </button>
+            </div>
+            <div class="guide-card-body ios-setup-body">
+              @if (harmonyosUsbSupport() === 'unsupported_host' || harmonyosUsbSupport() === 'cloud_mode') {
+                <p role="status">HarmonyOS USB is unavailable on this server. Run Artemis locally on the Mac connected to the device.</p>
+              } @else if (harmonyosUsbSupport() === 'hdc_missing') {
+                <p role="status"><strong>HDC not found.</strong> Install the HarmonyOS SDK or Command Line Tools on the server Mac. Add HDC to PATH or set <code>ARTEMIS_HDC</code> to its absolute path in the project's <code>.env</code>, then restart Artemis.</p>
+              } @else if (harmonyosError(); as error) {
+                <p role="status"><strong>HarmonyOS discovery failed.</strong> {{ error }}</p>
+              } @else if (harmonyosDevices().length) {
+                <div class="connected-device-panel">
+                  @for (device of harmonyosDevices(); track device.serial) {
+                    <div class="device-hero-card">
+                      <div class="device-avatar"><span class="material-symbols-outlined device-hero-icon">phone_android</span></div>
+                      <div class="device-hero-details">
+                        <div class="device-hero-name">{{ device.model || 'HarmonyOS device' }}</div>
+                        <div class="device-hero-meta">{{ device.serial }} · {{ harmonyosDeviceStatus(device) }}</div>
+                      </div>
+                      <button type="button" [disabled]="device.state !== 'device' || device.is_busy || !isSetupReady()" (click)="launchFromSetup(device.serial)">
+                        Use this device
+                      </button>
+                    </div>
+                  }
+                </div>
+              } @else if (isRefreshingDevices()) {
+                <p role="status">Checking for HarmonyOS USB devices…</p>
+              } @else if (harmonyosUsbSupport() === 'available') {
+                <p role="status"><strong>No HarmonyOS USB device found.</strong></p>
+              } @else {
+                <p role="status">This server did not report HarmonyOS USB support. Update the server to check availability.</p>
+              }
+              <ol>
+                <li>Install the HarmonyOS SDK or Command Line Tools and configure <code>hdc</code> on PATH or via <code>ARTEMIS_HDC</code> in <code>.env</code>.</li>
+                <li>Enable Developer Mode and USB debugging on the device, then connect it by USB.</li>
+                <li>Unlock the device and accept the USB debugging authorization prompt, then refresh.</li>
+              </ol>
+              <p>Task-step screenshots are used for screen observation; live video and recording are not available.</p>
+            </div>
+          </div>
         } @else {
           <div class="guide-card" [class.card-pass]="isIosDeviceReady()" [class.card-warn]="!isIosDeviceReady()">
             <div class="guide-card-header">
@@ -1809,9 +1866,12 @@
             <label for="task-device">Device</label>
             <select id="task-device" [ngModel]="selectedTaskSerial()" (ngModelChange)="selectedTaskSerial.set($event)">
               <option value="">Android (automatic)</option>
+              @if (selectedTaskSerial().startsWith('harmonyos:') && !selectedHarmonyosDevice()) {
+                <option [value]="selectedTaskSerial()" disabled>{{ selectedTaskSerial() }} · Disconnected</option>
+              }
               @for (device of taskDevices(); track device.serial) {
-                <option [value]="device.serial" [disabled]="device.state !== 'device'">
-                  {{ device.platform === 'ios' ? 'iOS USB' : 'Android' }} · {{ device.model || device.serial }}
+                <option [value]="device.serial" [disabled]="device.state !== 'device' || (device.platform === 'harmonyos' && device.is_busy)">
+                  {{ device.platform === 'ios' ? 'iOS USB' : (device.platform === 'harmonyos' ? 'HarmonyOS NEXT USB' : 'Android') }} · {{ device.model || device.serial }}
                   {{ device.state !== 'device' ? ' · ' + device.state : (device.is_busy ? ' · Busy' : ' · Ready') }}
                 </option>
               }
@@ -1820,11 +1880,25 @@
             @if (!isIosDeviceReady() || selectedTaskSerial().startsWith('ios:')) {
               <button type="button" (click)="openIosSetup()">Set up iOS USB</button>
             }
+            <button type="button" (click)="openHarmonyosSetup()">Set up HarmonyOS USB</button>
             @if (selectedTaskSerial().startsWith('ios:')) {
               <small>Unlock the iPhone and keep it awake. Use a preinstalled app's bundle ID in the goal. Step screenshots only.</small>
             }
+            @if (selectedTaskSerial().startsWith('harmonyos:')) {
+              <small>Keep the device unlocked and connected by USB. Task-step screenshots only; live video and recording are unavailable.</small>
+              @if (!selectedHarmonyosDevice()) {
+                <small role="status">The selected HarmonyOS device is no longer available. Reconnect and refresh, or select another device.</small>
+              } @else if (selectedHarmonyosDevice()?.is_busy) {
+                <small role="status">The selected HarmonyOS device is busy.</small>
+              } @else if (selectedHarmonyosDevice()?.state !== 'device') {
+                <small role="status">The selected HarmonyOS device is not ready. Check USB authorization and refresh.</small>
+              }
+            }
             @if (taskDeviceError(); as error) {
               <small role="status">{{ error }}</small>
+            }
+            @if (harmonyosError(); as error) {
+              <small role="status">HarmonyOS: {{ error }}</small>
             }
           </div>
           
