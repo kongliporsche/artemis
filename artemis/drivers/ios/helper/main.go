@@ -21,17 +21,19 @@ import (
 type runDeviceCommand func(context.Context, ...string) ([]byte, error)
 
 type request struct {
-	ID       json.RawMessage `json:"id"`
-	Method   string          `json:"method"`
-	Device   string          `json:"device"`
-	BundleID string          `json:"bundle_id"`
-	X        *int            `json:"x"`
-	Y        *int            `json:"y"`
-	EndX     *int            `json:"end_x"`
-	EndY     *int            `json:"end_y"`
-	Duration *int            `json:"duration_ms"`
-	Text     *string         `json:"text"`
-	Clear    bool            `json:"clear_existing"`
+	ID               json.RawMessage `json:"id"`
+	Method           string          `json:"method"`
+	Device           string          `json:"device"`
+	BundleID         string          `json:"bundle_id"`
+	X                *int            `json:"x"`
+	Y                *int            `json:"y"`
+	EndX             *int            `json:"end_x"`
+	EndY             *int            `json:"end_y"`
+	ScreenshotWidth  *int            `json:"screenshot_width"`
+	ScreenshotHeight *int            `json:"screenshot_height"`
+	Duration         *int            `json:"duration_ms"`
+	Text             *string         `json:"text"`
+	Clear            bool            `json:"clear_existing"`
 }
 
 type response struct {
@@ -126,7 +128,7 @@ func liveDeveloperState(ctx context.Context, run runDeviceCommand, id string) st
 
 var bundleID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$`)
 
-func dispatch(ctx context.Context, req request, run runDeviceCommand) (any, error) {
+func dispatch(ctx context.Context, req request, run runDeviceCommand, readNames func(context.Context, device) (map[string]string, error)) (any, error) {
 	switch req.Method {
 	case "list":
 		return listDevices(ctx, run)
@@ -143,14 +145,19 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand) (any, erro
 		}
 		return capture(ctx, run, req.Device)
 	case "launch":
-		if !bundleID.MatchString(req.BundleID) {
-			return nil, errors.New("launch requires a valid bundle ID")
+		if strings.TrimSpace(req.BundleID) == "" || strings.HasPrefix(strings.TrimSpace(req.BundleID), "-") {
+			return nil, errors.New("launch requires an app name or valid bundle ID")
 		}
-		if err := requireReadyDevice(ctx, run, req.Device); err != nil {
+		dev, err := readyDevice(ctx, run, req.Device)
+		if err != nil {
+			return nil, err
+		}
+		appID, err := resolveApp(ctx, run, dev, req.BundleID, readNames)
+		if err != nil {
 			return nil, err
 		}
 		if _, err := run(ctx, "device", "process", "launch", "--device", req.Device,
-			"--quiet", "--timeout", "15", req.BundleID); err != nil {
+			"--quiet", "--timeout", "15", appID); err != nil {
 			return nil, err
 		}
 		return true, nil
@@ -159,7 +166,11 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand) (any, erro
 			return nil, errors.New("tap requires nonnegative integer pixel coordinates x and y")
 		}
 		point := pixelPoint{*req.X, *req.Y}
-		return true, touch(ctx, run, req.Device, point, point, 60*time.Millisecond)
+		size, err := req.screenshotSize()
+		if err != nil {
+			return nil, err
+		}
+		return true, touch(ctx, run, req.Device, point, point, 60*time.Millisecond, size)
 	case "swipe":
 		if req.X == nil || req.Y == nil || req.EndX == nil || req.EndY == nil ||
 			min(*req.X, *req.Y, *req.EndX, *req.EndY) < 0 {
@@ -176,7 +187,11 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand) (any, erro
 		if ms < 50 || ms > 3000 {
 			return nil, errors.New("swipe duration_ms must be between 50 and 3000")
 		}
-		return true, touch(ctx, run, req.Device, from, to, time.Duration(ms)*time.Millisecond)
+		size, err := req.screenshotSize()
+		if err != nil {
+			return nil, err
+		}
+		return true, touch(ctx, run, req.Device, from, to, time.Duration(ms)*time.Millisecond, size)
 	case "type":
 		if req.Text == nil {
 			return nil, errors.New("type requires printable ASCII text")
@@ -188,12 +203,22 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand) (any, erro
 		if len(strokes) == 0 {
 			return true, nil
 		}
-		return true, withDeviceInput(ctx, run, req.Device, func(ctx context.Context, entry inputDevice) error {
+		return true, withDeviceInput(ctx, run, req.Device, nil, func(ctx context.Context, entry inputDevice) error {
 			return typeKeys(ctx, entry.device, strokes)
 		})
 	default:
 		return nil, fmt.Errorf("unsupported method %q", req.Method)
 	}
+}
+
+func (req request) screenshotSize() (*pixelSize, error) {
+	if req.ScreenshotWidth == nil && req.ScreenshotHeight == nil {
+		return nil, nil
+	}
+	if req.ScreenshotWidth == nil || req.ScreenshotHeight == nil || *req.ScreenshotWidth <= 0 || *req.ScreenshotHeight <= 0 {
+		return nil, errors.New("screenshot dimensions must both be positive")
+	}
+	return &pixelSize{*req.ScreenshotWidth, *req.ScreenshotHeight}, nil
 }
 
 func requireUnlocked(ctx context.Context, run runDeviceCommand, id string) error {
@@ -277,7 +302,7 @@ func serve(in io.Reader, out io.Writer, run runDeviceCommand) error {
 		} else {
 			res.ID = req.ID
 			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-			result, err := dispatch(ctx, req, run)
+			result, err := dispatch(ctx, req, run, homeScreenNames)
 			cancel()
 			if err != nil {
 				res.Error = err.Error()

@@ -14,6 +14,7 @@
 
 """Unit tests for Unified Base Device Driver and implementations."""
 
+import asyncio
 import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -61,6 +62,123 @@ async def test_ios_screenshot_keeps_image_when_accessibility_dimensions_differ(m
 
     assert result.screenshot_base64 == _ONE_PIXEL_PNG
     assert result.ui_elements == []
+
+
+@pytest.mark.asyncio
+async def test_ios_screenshot_and_accessibility_are_captured_concurrently(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    ax_started = asyncio.Event()
+    elements = [{"text": "Search"}]
+
+    async def helper(method):
+        if method == "screenshot":
+            await asyncio.wait_for(ax_started.wait(), timeout=0.5)
+            return {"width": 1179, "height": 2556, "png_base64": _ONE_PIXEL_PNG}
+        ax_started.set()
+        return {"width": 1179, "height": 2556, "elements": elements}
+
+    monkeypatch.setattr(driver, "_call", helper)
+    result = await driver.get_screen_data()
+
+    assert result.screenshot_base64 == _ONE_PIXEL_PNG
+    assert result.ui_elements == elements
+
+
+@pytest.mark.asyncio
+async def test_ios_concurrent_screen_reads_keep_their_own_dimensions(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    first_ax_started = asyncio.Event()
+    release_first_ax = asyncio.Event()
+    calls = {"screenshot": 0, "accessibility": 0}
+
+    async def helper(method):
+        calls[method] += 1
+        first = calls[method] == 1
+        width, height = (1398, 2034) if first else (1878, 2670)
+        if method == "screenshot":
+            return {"width": width, "height": height, "png_base64": _ONE_PIXEL_PNG}
+        if first:
+            first_ax_started.set()
+            await release_first_ax.wait()
+        return {"width": width, "height": height, "elements": [{"text": str(width)}]}
+
+    monkeypatch.setattr(driver, "_call", helper)
+    first = asyncio.create_task(driver.get_screen_data())
+    await first_ax_started.wait()
+    second_result = await driver.get_screen_data()
+    release_first_ax.set()
+    first_result = await first
+
+    assert first_result.ui_elements == [{"text": "1398"}]
+    assert second_result.ui_elements == [{"text": "1878"}]
+    assert driver.screen_size == (1398, 2034)
+
+
+@pytest.mark.asyncio
+async def test_ios_screenshot_failure_cancels_accessibility(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    ax_started = asyncio.Event()
+    ax_cancelled = asyncio.Event()
+
+    async def helper(method):
+        if method == "screenshot":
+            await ax_started.wait()
+            raise RuntimeError("screenshot failed")
+        ax_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ax_cancelled.set()
+
+    monkeypatch.setattr(driver, "_call", helper)
+    with pytest.raises(RuntimeError, match="screenshot failed"):
+        await driver.get_screen_data()
+    assert ax_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_ios_accessibility_error_falls_back_to_screenshot(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+
+    async def helper(method):
+        if method == "accessibility":
+            raise RuntimeError("accessibility unavailable")
+        return {"width": 1179, "height": 2556, "png_base64": _ONE_PIXEL_PNG}
+
+    monkeypatch.setattr(driver, "_call", helper)
+    result = await driver.get_screen_data()
+
+    assert result.screenshot_base64 == _ONE_PIXEL_PNG
+    assert result.ui_elements == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gesture", ["tap", "swipe"])
+async def test_ios_touch_uses_most_recent_screenshot_dimensions(monkeypatch, gesture):
+    monkeypatch.delenv("ARTEMIS_IOS_ACCESSIBILITY", raising=False)
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    helper = AsyncMock(side_effect=[
+        {"width": 1398, "height": 2034, "png_base64": _ONE_PIXEL_PNG},
+        True,
+    ])
+    monkeypatch.setattr(driver, "_call", helper)
+    await driver.get_screen_data()
+
+    if gesture == "tap":
+        await driver.tap(100, 200)
+        helper.assert_awaited_with(
+            "tap", x=100, y=200, screenshot_width=1398, screenshot_height=2034
+        )
+    else:
+        await driver.swipe(100, 200, 300, 400)
+        helper.assert_awaited_with(
+            "swipe", x=100, y=200, end_x=300, end_y=400, duration_ms=800,
+            screenshot_width=1398, screenshot_height=2034,
+        )
 
 
 @pytest.mark.asyncio

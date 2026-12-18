@@ -1821,7 +1821,7 @@
               <button type="button" (click)="openIosSetup()">Set up iOS USB</button>
             }
             @if (selectedTaskSerial().startsWith('ios:')) {
-              <small>Unlock the iPhone and keep it awake. Use a preinstalled app's bundle ID in the goal. Step screenshots only.</small>
+              <small>Unlock the iPhone and keep it awake. Use an installed app's name or bundle ID in the goal. Step screenshots only.</small>
             }
             @if (taskDeviceError(); as error) {
               <small role="status">{{ error }}</small>

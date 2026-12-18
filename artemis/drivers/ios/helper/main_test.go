@@ -221,6 +221,76 @@ func TestSwipeRejectsEndpointOutsideLiveDisplay(t *testing.T) {
 	}
 }
 
+func TestSwipeRejectsStaleScreenshotAfterDisplayChange(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		switch strings.Join(args[:3], " ") {
+		case "list devices --json-output":
+			return []byte(readyListing), nil
+		case "device info lockState":
+			return []byte(`{"result":{"passcodeRequired":false}}`), nil
+		case "device info displays":
+			return []byte(`{"result":{"displays":[{"displayId":2,"active":true,"primary":true,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":1,"active":false,"primary":false}]}}`), nil
+		default:
+			t.Fatalf("stale screenshot reached input: %q", args)
+			return nil, nil
+		}
+	}
+	var output bytes.Buffer
+	input := `{"id":1,"method":"swipe","device":"usb","x":100,"y":200,"end_x":300,"end_y":400,"screenshot_width":1398,"screenshot_height":2034}` + "\n"
+	if err := serve(strings.NewReader(input), &output, run); err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Error string }
+	if err := json.Unmarshal(output.Bytes(), &got); err != nil || !strings.Contains(got.Error, "display changed") {
+		t.Fatalf("expected a stale screenshot error: %s (%v)", output.String(), err)
+	}
+}
+
+func TestPortraitDisplayAcceptsInactiveSecondaryDisplay(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(`{"result":{"displays":[{"displayId":1,"active":true,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":2,"active":false,"primary":false,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot90","backlightState":"off"}]}}`), nil
+	}
+	display, err := readPortraitDisplay(context.Background(), run, "usb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if display.DisplayID != 1 || display.NativeSize != [2]int{1398, 2034} {
+		t.Fatalf("unexpected active primary display: %+v", display)
+	}
+}
+
+func TestPortraitDisplayRejectsAmbiguousMultipleDisplays(t *testing.T) {
+	for _, secondary := range []string{
+		`{"displayId":2,"active":true,"primary":false}`,
+		`{"displayId":2,"primary":false}`,
+	} {
+		run := func(_ context.Context, args ...string) ([]byte, error) {
+			return []byte(`{"result":{"displays":[{"displayId":1,"active":true,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},` + secondary + `]}}`), nil
+		}
+		if _, err := readPortraitDisplay(context.Background(), run, "usb"); err == nil {
+			t.Fatalf("expected ambiguous displays to be rejected: %s", secondary)
+		}
+	}
+}
+
+func TestPortraitDisplayRejectsInactivePrimary(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(`{"result":{"displays":[{"displayId":1,"active":false,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"}]}}`), nil
+	}
+	if _, err := readPortraitDisplay(context.Background(), run, "usb"); err == nil {
+		t.Fatal("expected inactive display to be rejected")
+	}
+}
+
+func TestPortraitDisplayRejectsUnknownPrimaryActivityWithMultipleDisplays(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(`{"result":{"displays":[{"displayId":1,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":2,"active":false,"primary":false}]}}`), nil
+	}
+	if _, err := readPortraitDisplay(context.Background(), run, "usb"); err == nil {
+		t.Fatal("expected unknown display activity to be rejected")
+	}
+}
+
 func TestListRefreshesUninitializedDeveloperServices(t *testing.T) {
 	run := func(_ context.Context, args ...string) ([]byte, error) {
 		if args[0] == "list" {
@@ -272,6 +342,103 @@ func TestLaunchAcceptsBundleIDButNotExtraArguments(t *testing.T) {
 	var invalid struct{ Error string }
 	if err := decoder.Decode(&invalid); err != nil || !strings.Contains(invalid.Error, "bundle ID") {
 		t.Fatalf("invalid bundle ID not rejected: %+v (%v)", invalid, err)
+	}
+}
+
+func TestLaunchResolvesInstalledAppName(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case args[0] == "list":
+			return []byte(readyListing), nil
+		case strings.Join(args[:3], " ") == "device info apps":
+			return []byte(`{"info":{"outcome":"success"},"result":{"apps":[{"name":"Settings","bundleIdentifier":"com.apple.Preferences"}]}}`), nil
+		case strings.Join(args, " ") == "device process launch --device usb --quiet --timeout 15 com.apple.Preferences":
+			return nil, nil
+		default:
+			t.Fatalf("unexpected command: %q", args)
+			return nil, nil
+		}
+	}
+	readNames := func(context.Context, device) (map[string]string, error) {
+		return map[string]string{"com.apple.Preferences": "设置"}, nil
+	}
+	for _, name := range []string{"Settings", "设置"} {
+		result, err := dispatch(context.Background(), request{Method: "launch", Device: "usb", BundleID: name}, run, readNames)
+		if err != nil || result != true {
+			t.Fatalf("expected app %q to launch: %v (%v)", name, result, err)
+		}
+	}
+}
+
+func TestMatchAppName(t *testing.T) {
+	apps := []installedApp{
+		{Name: "Settings", BundleID: "com.apple.Preferences"},
+		{Name: "Example", BundleID: "com.example.one"},
+		{Name: "example", BundleID: "com.example.two"},
+	}
+	for _, tt := range []struct {
+		name    string
+		aliases map[string]string
+		want    string
+		err     string
+	}{
+		{name: "settings", want: "com.apple.Preferences"},
+		{name: "设置", aliases: map[string]string{"com.apple.Preferences": "设置"}, want: "com.apple.Preferences"},
+		{name: "Settings", aliases: map[string]string{"com.example.one": "Settings"}, err: "multiple installed apps"},
+		{name: "example", err: "multiple installed apps"},
+		{name: "missing"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := matchAppName(tt.name, apps, tt.aliases)
+			if got != tt.want || (tt.err == "" && err != nil) || (tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err))) {
+				t.Fatalf("got %q, %v; want %q and error %q", got, err, tt.want, tt.err)
+			}
+		})
+	}
+}
+
+func TestLaunchDoesNotGuessWhenNamesCollideOrAreUnavailable(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case args[0] == "list":
+			return []byte(readyListing), nil
+		case strings.Join(args[:3], " ") == "device info apps":
+			return []byte(`{"info":{"outcome":"success"},"result":{"apps":[{"name":"Settings","bundleIdentifier":"com.apple.Preferences"},{"name":"Other","bundleIdentifier":"com.example.other"}]}}`), nil
+		default:
+			t.Fatalf("unexpected app launch: %q", args)
+			return nil, nil
+		}
+	}
+	for _, tt := range []struct {
+		name      string
+		readNames func(context.Context, device) (map[string]string, error)
+		want      string
+	}{
+		{"ambiguous", func(context.Context, device) (map[string]string, error) {
+			return map[string]string{"com.example.other": "Settings"}, nil
+		}, "multiple installed apps"},
+		{"unavailable", func(context.Context, device) (map[string]string, error) {
+			return nil, errors.New("home screen unavailable")
+		}, "home screen unavailable"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := dispatch(context.Background(), request{Method: "launch", Device: "usb", BundleID: "Settings"}, run, tt.readNames)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected %q; got %v", tt.want, err)
+			}
+		})
+	}
+}
+
+func TestCollectNestedAppNames(t *testing.T) {
+	var layout any
+	if err := json.Unmarshal([]byte(`[{"iconLists":[[{"bundleIdentifier":"com.apple.Preferences","displayName":"设置"}]]}]`), &layout); err != nil {
+		t.Fatal(err)
+	}
+	names := make(map[string]string)
+	collectAppNames(layout, names, 0)
+	if names["com.apple.Preferences"] != "设置" {
+		t.Fatalf("did not find localized app name: %v", names)
 	}
 }
 

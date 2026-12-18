@@ -18,6 +18,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
     def __init__(self, device_id: str, width: int, height: int):
         self._device_id = device_id
         self._size = (width, height)
+        self._last_screenshot_size: tuple[int, int] | None = None
         self._helper = os.environ.get("ARTEMIS_IOS_HELPER", "artemis-ios")
         self.accessibility_enabled = os.environ.get("ARTEMIS_IOS_ACCESSIBILITY") == "1"
 
@@ -93,6 +94,12 @@ class IOSDeviceDriver(BaseDeviceDriver):
         self, *, screenshot_size: tuple[int, int] | None = None
     ) -> list[dict[str, Any]]:
         snapshot = await self._call("accessibility")
+        return self._accessibility_elements(snapshot, screenshot_size)
+
+    @staticmethod
+    def _accessibility_elements(
+        snapshot: Any, screenshot_size: tuple[int, int] | None
+    ) -> list[dict[str, Any]]:
         if not isinstance(snapshot, dict) or not isinstance(snapshot.get("elements"), list):
             raise RuntimeError("artemis-ios returned an invalid accessibility snapshot")
         size = (snapshot.get("width"), snapshot.get("height"))
@@ -101,14 +108,24 @@ class IOSDeviceDriver(BaseDeviceDriver):
         return snapshot["elements"]
 
     async def get_screen_data(self, skip_settling: bool = False) -> ScreenData:
-        shot = await self._call("screenshot")
-        self._size = (shot["width"], shot["height"])
         elements = []
         if self.accessibility_enabled:
+            accessibility = asyncio.create_task(self._call("accessibility"))
             try:
-                elements = await self.get_accessibility_elements(screenshot_size=self._size)
-            except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
-                logger.warning(f"iOS accessibility unavailable; continuing with screenshot: {exc}")
+                shot = await self._call("screenshot")
+                shot_size = (shot["width"], shot["height"])
+                try:
+                    snapshot = await accessibility
+                    elements = self._accessibility_elements(snapshot, shot_size)
+                except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
+                    logger.warning(f"iOS accessibility unavailable; continuing with screenshot: {exc}")
+            finally:
+                if not accessibility.done():
+                    accessibility.cancel()
+                await asyncio.gather(accessibility, return_exceptions=True)
+        else:
+            shot = await self._call("screenshot")
+            shot_size = (shot["width"], shot["height"])
         data = ScreenData(
             screenshot_bytes=base64.b64decode(shot["png_base64"], validate=True),
             screenshot_base64=shot["png_base64"],
@@ -117,14 +134,22 @@ class IOSDeviceDriver(BaseDeviceDriver):
             platform="ios",
             ui_elements=elements,
         )
+        self._size = shot_size
+        self._last_screenshot_size = shot_size
         return data
+
+    def _screenshot_dimensions(self) -> dict[str, int]:
+        if self._last_screenshot_size is None:
+            return {}
+        width, height = self._last_screenshot_size
+        return {"screenshot_width": width, "screenshot_height": height}
 
     async def tap(
         self, x: int, y: int, duration_ms: int = 100, times: int = 1, delay_ms: int = 100
     ) -> bool:
         if times != 1 or duration_ms != 100:
             raise NotImplementedError("iOS currently supports only a single standard tap")
-        return await self._call("tap", x=x, y=y) is True
+        return await self._call("tap", x=x, y=y, **self._screenshot_dimensions()) is True
 
     async def launch_app(self, package_name: str) -> bool:
         return await self._call("launch", bundle_id=package_name) is True
@@ -137,7 +162,8 @@ class IOSDeviceDriver(BaseDeviceDriver):
     ) -> bool:
         return (
             await self._call(
-                "swipe", x=start_x, y=start_y, end_x=end_x, end_y=end_y, duration_ms=duration_ms
+                "swipe", x=start_x, y=start_y, end_x=end_x, end_y=end_y, duration_ms=duration_ms,
+                **self._screenshot_dimensions(),
             )
             is True
         )

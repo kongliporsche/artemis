@@ -17,14 +17,15 @@ import (
 )
 
 type pixelPoint struct{ x, y int }
+type pixelSize struct{ width, height int }
 
 type inputDevice struct {
 	device        ios.DeviceEntry
 	width, height int
 }
 
-func touch(ctx context.Context, run runDeviceCommand, id string, from, to pixelPoint, duration time.Duration) error {
-	return withDeviceInput(ctx, run, id, func(ctx context.Context, dev inputDevice) error {
+func touch(ctx context.Context, run runDeviceCommand, id string, from, to pixelPoint, duration time.Duration, expected *pixelSize) error {
+	return withDeviceInput(ctx, run, id, expected, func(ctx context.Context, dev inputDevice) error {
 		panel := func(p pixelPoint) hid.Point {
 			return hid.Point{X: pixelCenter(p.x, dev.width), Y: pixelCenter(p.y, dev.height)}
 		}
@@ -37,7 +38,7 @@ func touch(ctx context.Context, run runDeviceCommand, id string, from, to pixelP
 	}, from, to)
 }
 
-func withDeviceInput(ctx context.Context, run runDeviceCommand, id string, action func(context.Context, inputDevice) error, points ...pixelPoint) error {
+func withDeviceInput(ctx context.Context, run runDeviceCommand, id string, expected *pixelSize, action func(context.Context, inputDevice) error, points ...pixelPoint) error {
 	dev, err := readyDevice(ctx, run, id)
 	if err != nil {
 		return err
@@ -50,6 +51,9 @@ func withDeviceInput(ctx context.Context, run runDeviceCommand, id string, actio
 		return err
 	}
 	width, height := d.NativeSize[0], d.NativeSize[1]
+	if expected != nil && (expected.width != width || expected.height != height) {
+		return fmt.Errorf("iPhone display changed since screenshot; capture a new screenshot before sending input")
+	}
 	for _, p := range points {
 		if p.x >= width || p.y >= height {
 			return fmt.Errorf("touch coordinates are outside the %dx%d display", width, height)
@@ -67,6 +71,7 @@ func withDeviceInput(ctx context.Context, run runDeviceCommand, id string, actio
 type portraitDisplay struct {
 	DisplayID                                             int
 	Primary                                               bool
+	Active                                                *bool
 	NativeSize                                            [2]int
 	PointScale                                            float64
 	NativeOrientation, CurrentOrientation, BacklightState string
@@ -86,10 +91,19 @@ func readPortraitDisplay(ctx context.Context, run runDeviceCommand, id string) (
 	if err := json.Unmarshal(raw, &screen); err != nil {
 		return portraitDisplay{}, fmt.Errorf("read device display: %w", err)
 	}
-	if len(screen.Result.Displays) != 1 {
-		return portraitDisplay{}, errors.New("requires exactly one iPhone display")
+	var candidates []portraitDisplay
+	for _, display := range screen.Result.Displays {
+		if len(screen.Result.Displays) > 1 && display.Active == nil {
+			return portraitDisplay{}, errors.New("requires known activity for every iPhone display")
+		}
+		if display.Active == nil || *display.Active {
+			candidates = append(candidates, display)
+		}
 	}
-	d := screen.Result.Displays[0]
+	if len(candidates) != 1 {
+		return portraitDisplay{}, errors.New("requires exactly one active iPhone display")
+	}
+	d := candidates[0]
 	if !d.Primary || d.DisplayID <= 0 || d.NativeOrientation != "rot0" || d.CurrentOrientation != "rot0" {
 		return portraitDisplay{}, errors.New("requires the iPhone primary display in upright portrait")
 	}
