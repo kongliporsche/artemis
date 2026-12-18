@@ -95,6 +95,19 @@ async def test_press_key_rejects_empty_key(actuator):
 
 
 @pytest.mark.asyncio
+async def test_ios_capabilities_and_key_semantics():
+    ctx = SimpleNamespace(device=SimpleNamespace(mobile_platform="ios"))
+    controller = SimpleNamespace(press_key=AsyncMock(return_value=True))
+    actuator = AdbActuator(ctx, controller)
+    assert {"long_press", "press_key"} <= actuator.capabilities()
+    assert (await actuator.press_key("KEYCODE_BACK")).ok
+    controller.press_key.assert_awaited_once_with("back")
+    assert not (await actuator.press_key("APP_SWITCH")).ok
+    controller.press_key.return_value = False
+    assert not (await actuator.press_key("HOME")).ok
+
+
+@pytest.mark.asyncio
 async def test_input_text_append_moves_cursor_and_preserves_text(actuator, monkeypatch):
     monkeypatch.setattr("asyncio.sleep", _instant_sleep)
     res = await actuator.input_text("hello", (500, 300), clear_exist=False)

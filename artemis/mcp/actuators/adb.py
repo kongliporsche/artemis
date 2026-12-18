@@ -122,8 +122,6 @@ class AdbActuator:
             }
         if getattr(self.ctx.device, "mobile_platform", None) == "ios":
             return DEVICE_ACTIONS - {
-                "long_press",
-                "press_key",
                 "open_link",
                 "wait_for_text",
                 "erase_one_char",
@@ -290,6 +288,17 @@ class AdbActuator:
                 f"Error executing key press '{key}'.",
                 code=ActionCode.INVALID_ARGS,
             )
+
+        if self.ctx.device.mobile_platform == "ios":
+            key_str = key_str.removeprefix("keycode_")
+            if key_str not in {"back", "home", "enter", "delete"}:
+                return ActionResult.failure(
+                    "press_key", f"iOS does not support the '{key_str}' key.",
+                    code=ActionCode.INVALID_ARGS,
+                )
+            if not await self.controller.press_key(key_str):
+                return ActionResult.failure("press_key", f"Failed to send iOS '{key_str}' input.")
+            return ActionResult.success("press_key", f"Sent iOS '{key_str}' input. Verify it visually.")
 
         if key_str == "back" and hasattr(self.controller, "go_back"):
             if not await self.controller.go_back():

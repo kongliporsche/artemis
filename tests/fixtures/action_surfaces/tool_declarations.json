@@ -243,7 +243,7 @@
     "type": "function",
     "function": {
       "name": "press_key",
-      "description": "[ACTION] Press a physical or virtual system button (e.g. ENTER, BACK, HOME, APP_SWITCH).",
+      "description": "[ACTION] Press a physical or virtual system button (e.g. ENTER, BACK, HOME, APP_SWITCH). On iOS, BACK is an edge swipe, HOME is a button event, and APP_SWITCH is not supported.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -255,7 +255,7 @@
               "HOME",
               "APP_SWITCH"
             ],
-            "description": "Standard Android system button name (ENTER, BACK, HOME, APP_SWITCH)."
+            "description": "Button name (ENTER, BACK, HOME, APP_SWITCH; APP_SWITCH is Android only)."
           }
         },
         "required": [
