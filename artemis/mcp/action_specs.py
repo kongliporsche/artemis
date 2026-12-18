@@ -565,13 +565,14 @@ _SPECS: tuple[ActionSpec, ...] = (
         operator=OperatorDialect(
             description=(
                 "[ACTION] Press a physical or virtual system button (e.g. ENTER, BACK,"
-                " HOME, APP_SWITCH)."
+                " HOME, APP_SWITCH). On iOS, BACK is an edge swipe, HOME is a"
+                " button event, and APP_SWITCH is not supported."
             ),
             params=(
                 ParamSpec(
                     "key",
                     Literal["ENTER", "BACK", "HOME", "APP_SWITCH"],
-                    "Standard Android system button name (ENTER, BACK, HOME, APP_SWITCH).",
+                    "Button name (ENTER, BACK, HOME, APP_SWITCH; APP_SWITCH is Android only).",
                 ),
             ),
         ),

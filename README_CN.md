@@ -306,7 +306,7 @@ ARTEMIS 提供两种运行模式以适应不同的自动化需求：
 printf '%s\n' '{"id":1,"method":"list"}' | go -C artemis/drivers/ios/helper run .
 ```
 
-拿到状态为 `ready` 的设备 ID 后，可发送 `{"id":2,"method":"screenshot","device":"<设备 ID>"}` 获取 Base64 PNG 和像素尺寸，或发送 `{"id":3,"method":"launch","device":"<设备 ID>","bundle_id":"com.example.TestApp"}` 启动已安装的测试 App。试验性的 `{"id":4,"method":"tap","device":"<设备 ID>","x":100,"y":200}` 接收截图像素坐标，要求手机已解锁、亮屏并竖持。设备可报告多块屏幕，但仅支持唯一活动且竖直的主屏；多屏同时活动或多屏活动状态不明时会拒绝输入。折叠或展开后，应重新截图，再决定是否操作。Python 驱动会在触控前检查最近截图的尺寸；直接调用 helper 时可在 tap 或 swipe 请求中传入 `screenshot_width` 和 `screenshot_height` 获得相同检查。尺寸检查无法识别尺寸相同的不同屏幕。若触控结果不确定，先截图确认再决定是否重试。每行一条请求和响应。此预览需要 Go 1.26 或更新版本，不需要 Pinky 或手机端辅助 App。
+拿到状态为 `ready` 的设备 ID 后，可发送 `{"id":2,"method":"screenshot","device":"<设备 ID>"}` 获取 Base64 PNG、像素尺寸和 `display_key`，或发送 `{"id":3,"method":"launch","device":"<设备 ID>","bundle_id":"com.example.TestApp"}` 启动已安装的测试 App。试验性的 `{"id":4,"method":"tap","device":"<设备 ID>","x":100,"y":200}` 接收截图像素坐标，要求手机已解锁、亮屏。多屏设备自动选择唯一活动的内置屏幕并使用对应触控面板；多块内置屏同时活动、状态不明或缺少屏幕标识时会拒绝操作。折叠、展开或旋转后应重新截图。Python 驱动会检查最近截图的屏幕身份和尺寸；直接调用 helper 时应将截图返回的 `display_key`、`width` 和 `height` 分别作为 `display_key`、`screenshot_width` 和 `screenshot_height` 传给 tap 或 swipe。第二屏或旋转屏幕暂不提供无障碍布局，仍可使用截图。若触控结果不确定，先截图确认再决定是否重试。每行一条请求和响应。此预览需要 Go 1.26 或更新版本，不需要 Pinky 或手机端辅助 App。
 
 试验性滑动请求：`{"id":5,"method":"swipe","device":"<设备 ID>","x":590,"y":1900,"end_x":590,"end_y":650,"duration_ms":800}`。坐标使用截图像素；时长可省略，范围为 50–3000 毫秒。
 
@@ -316,7 +316,7 @@ printf '%s\n' '{"id":1,"method":"list"}' | go -C artemis/drivers/ios/helper run 
 
 通过 Python 驱动使用时，先运行 `go -C artemis/drivers/ios/helper build -o /tmp/artemis-ios .`，设置 `ARTEMIS_IOS_HELPER=/tmp/artemis-ios`，再以 `mobile_platform="ios"` 和上述设备 ID 构建 `DeviceContext`。当前驱动支持截图、启动 App、试验性单击、滑动和文本输入，不支持录屏。
 
-通过 Web 控制台使用时，打开 **System Setup & Prerequisites → iOS USB**，检查服务端 helper、USB 信任和开发者模式。若 helper 未配置，页面会提供构建和重启命令。刚接入设备时可点 **Refresh Devices**，设备就绪后点 **Use this iPhone** 进入 Launcher，也可直接从 Launcher 的 **Device** 列表选择设备。iOS 不需要 ADB 或视频工具链。保持手机解锁、亮屏、竖持，可在目标中写已安装 App 的名称或 Bundle ID，例如「打开设置」。名称需与安装信息或桌面显示名称完全匹配；若同名请使用 Bundle ID，且仅在 App 资源库中的本地化名称可能无法识别。工作区复用任务状态、停止按钮和步骤截图，不提供 iOS 直播、录屏、APK 安装或 App 锁定。列表中的就绪状态仅代表开发者服务可用，提交任务时仍会检查锁屏状态。
+通过 Web 控制台使用时，打开 **System Setup & Prerequisites → iOS USB**，检查服务端 helper、USB 信任和开发者模式。若 helper 未配置，页面会提供构建和重启命令。刚接入设备时可点 **Refresh Devices**，设备就绪后点 **Use this iPhone** 进入 Launcher，也可直接从 Launcher 的 **Device** 列表选择设备。iOS 不需要 ADB 或视频工具链。保持手机解锁、亮屏，可在目标中写已安装 App 的名称或 Bundle ID，例如「打开设置」。名称需与安装信息或桌面显示名称完全匹配；若同名请使用 Bundle ID，且仅在 App 资源库中的本地化名称可能无法识别。iOS 支持点击、连击、长按、滑动及返回手势；Home 发送设备按键，返回手势是否有效取决于当前 App。Enter 和 Delete 通过虚拟键盘发送，输入文本暂只支持美式键盘布局的可打印 ASCII。App 切换键及 Android 专属按键不支持。工作区复用任务状态、停止按钮和步骤截图，不提供 iOS 直播、录屏、APK 安装或 App 锁定。列表中的就绪状态仅代表开发者服务可用，提交任务时仍会检查锁屏状态。
 - [ ] **端侧轻量化模型**：支持离线运行的轻量级 Edge VLM，实现低延迟与隐私安全的本地自动化。
 - [ ] **实时语音双工交互**：支持自然语音下发任务与实时打断（Barge-in）控制。
 

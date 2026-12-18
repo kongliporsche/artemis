@@ -171,7 +171,8 @@ async def test_ios_touch_uses_most_recent_screenshot_dimensions(monkeypatch, ges
     if gesture == "tap":
         await driver.tap(100, 200)
         helper.assert_awaited_with(
-            "tap", x=100, y=200, screenshot_width=1398, screenshot_height=2034
+            "tap", x=100, y=200, duration_ms=100, times=1, delay_ms=100,
+            screenshot_width=1398, screenshot_height=2034
         )
     else:
         await driver.swipe(100, 200, 300, 400)
@@ -179,6 +180,59 @@ async def test_ios_touch_uses_most_recent_screenshot_dimensions(monkeypatch, ges
             "swipe", x=100, y=200, end_x=300, end_y=400, duration_ms=800,
             screenshot_width=1398, screenshot_height=2034,
         )
+
+
+@pytest.mark.asyncio
+async def test_ios_screen_identity_is_checked_for_accessibility_and_touch(monkeypatch):
+    monkeypatch.setenv("ARTEMIS_IOS_ACCESSIBILITY", "1")
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+
+    async def helper(method, **params):
+        if method == "screenshot":
+            return {"width": 100, "height": 200, "display_key": "inner", "png_base64": _ONE_PIXEL_PNG}
+        if method == "accessibility":
+            return {"width": 100, "height": 200, "display_key": "outer", "elements": [{"text": "wrong display"}]}
+        assert params["display_key"] == "inner"
+        return True
+
+    monkeypatch.setattr(driver, "_call", helper)
+    screen = await driver.get_screen_data()
+    assert screen.ui_elements == []
+    assert await driver.tap(1, 2)
+
+
+@pytest.mark.asyncio
+async def test_ios_long_press_and_double_tap_preserve_gesture_parameters(monkeypatch):
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    helper = AsyncMock(return_value=True)
+    monkeypatch.setattr(driver, "_call", helper)
+    assert await driver.long_press(20, 30, 800)
+    helper.assert_awaited_with("tap", x=20, y=30, duration_ms=800, times=1, delay_ms=100)
+    assert await driver.tap(20, 30, times=2, delay_ms=150)
+    helper.assert_awaited_with("tap", x=20, y=30, duration_ms=100, times=2, delay_ms=150)
+
+
+@pytest.mark.asyncio
+async def test_ios_back_uses_edge_swipe(monkeypatch):
+    driver = IOSDeviceDriver("ios:test", 2000, 2000)
+    driver._last_screenshot_size = (2000, 2000)
+    swipe = AsyncMock(return_value=True)
+    monkeypatch.setattr(driver, "swipe", swipe)
+    assert await driver.press_key("KEYCODE_BACK")
+    swipe.assert_awaited_once_with(0, 1000, 1400, 1000, 250)
+
+
+@pytest.mark.asyncio
+async def test_ios_keyboard_keys_and_unsupported_android_key(monkeypatch):
+    driver = IOSDeviceDriver("ios:test", 0, 0)
+    helper = AsyncMock(return_value=True)
+    monkeypatch.setattr(driver, "_call", helper)
+    assert await driver.press_key("KEYCODE_ENTER")
+    helper.assert_awaited_once_with("key", key="enter")
+    assert await driver.press_key(KeyCode.HOME)
+    helper.assert_awaited_with("key", key="home")
+    with pytest.raises(NotImplementedError, match="app_switch"):
+        await driver.press_key("KEYCODE_APP_SWITCH")
 
 
 @pytest.mark.asyncio

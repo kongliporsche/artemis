@@ -56,6 +56,32 @@ func keyboardMessage(name string, payload map[string]any) map[string]any {
 	}
 }
 
+func pressHome(ctx context.Context, entry ios.DeviceEntry) error {
+	conn, err := ios.ConnectToXpcServiceTunnelIface(entry, "com.apple.coredevice.hid.indigo")
+	if err != nil {
+		return fmt.Errorf("open iPhone button service: %w", err)
+	}
+	defer conn.Close()
+	button := func(state uint64) error {
+		return conn.Send(map[string]any{
+			"featureIdentifier": "com.apple.coredevice.feature.remote.hid.button",
+			"messageType":       "IndigoButtonEvent",
+			"payload":           map[string]any{"state": state, "usagePage": uint64(0x0c), "usageCode": uint64(0x40)},
+		})
+	}
+	if err := button(1); err != nil {
+		return fmt.Errorf("press Home (outcome uncertain): %w", err)
+	}
+	held := wait(ctx, 60*time.Millisecond)
+	if err := button(2); err != nil {
+		return fmt.Errorf("release Home (outcome uncertain): %w", err)
+	}
+	if held != nil {
+		return fmt.Errorf("Home outcome uncertain: %w", held)
+	}
+	return nil
+}
+
 func keyboardRegistration() map[string]any {
 	const product = "Artemis virtual keyboard"
 	storage := map[string]any{

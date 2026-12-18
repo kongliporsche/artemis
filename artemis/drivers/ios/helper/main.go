@@ -31,7 +31,11 @@ type request struct {
 	EndY             *int            `json:"end_y"`
 	ScreenshotWidth  *int            `json:"screenshot_width"`
 	ScreenshotHeight *int            `json:"screenshot_height"`
+	DisplayKey       string          `json:"display_key"`
 	Duration         *int            `json:"duration_ms"`
+	Times            *int            `json:"times"`
+	Delay            *int            `json:"delay_ms"`
+	Key              string          `json:"key"`
 	Text             *string         `json:"text"`
 	Clear            bool            `json:"clear_existing"`
 }
@@ -170,7 +174,21 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand, readNames 
 		if err != nil {
 			return nil, err
 		}
-		return true, touch(ctx, run, req.Device, point, point, 60*time.Millisecond, size)
+		ms, times, delay := 100, 1, 100
+		if req.Duration != nil {
+			ms = *req.Duration
+		}
+		if req.Times != nil {
+			times = *req.Times
+		}
+		if req.Delay != nil {
+			delay = *req.Delay
+		}
+		if ms < 20 || ms > 3000 || times < 1 || times > 5 || delay < 0 || delay > 1000 ||
+			ms*times+delay*(times-1) > 5000 {
+			return nil, errors.New("tap requires duration_ms 20-3000, times 1-5, delay_ms 0-1000 and total duration at most 5000ms")
+		}
+		return true, tapRepeated(ctx, run, req.Device, point, time.Duration(ms)*time.Millisecond, times, time.Duration(delay)*time.Millisecond, size, req.DisplayKey)
 	case "swipe":
 		if req.X == nil || req.Y == nil || req.EndX == nil || req.EndY == nil ||
 			min(*req.X, *req.Y, *req.EndX, *req.EndY) < 0 {
@@ -191,7 +209,7 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand, readNames 
 		if err != nil {
 			return nil, err
 		}
-		return true, touch(ctx, run, req.Device, from, to, time.Duration(ms)*time.Millisecond, size)
+		return true, touch(ctx, run, req.Device, from, to, time.Duration(ms)*time.Millisecond, size, req.DisplayKey)
 	case "type":
 		if req.Text == nil {
 			return nil, errors.New("type requires printable ASCII text")
@@ -203,8 +221,26 @@ func dispatch(ctx context.Context, req request, run runDeviceCommand, readNames 
 		if len(strokes) == 0 {
 			return true, nil
 		}
-		return true, withDeviceInput(ctx, run, req.Device, nil, func(ctx context.Context, entry inputDevice) error {
+		return true, withDeviceInput(ctx, run, req.Device, nil, "", func(ctx context.Context, entry inputDevice) error {
 			return typeKeys(ctx, entry.device, strokes)
+		})
+	case "key":
+		if strings.EqualFold(req.Key, "home") {
+			return true, withDeviceInput(ctx, run, req.Device, nil, "", func(ctx context.Context, entry inputDevice) error {
+				return pressHome(ctx, entry.device)
+			})
+		}
+		var usage byte
+		switch strings.ToLower(req.Key) {
+		case "enter":
+			usage = 0x28
+		case "delete":
+			usage = 0x2a
+		default:
+			return nil, errors.New("iPhone keys support only home, enter and delete")
+		}
+		return true, withDeviceInput(ctx, run, req.Device, nil, "", func(ctx context.Context, entry inputDevice) error {
+			return typeKeys(ctx, entry.device, [][]byte{{usage}})
 		})
 	default:
 		return nil, fmt.Errorf("unsupported method %q", req.Method)
@@ -240,9 +276,10 @@ func requireUnlocked(ctx context.Context, run runDeviceCommand, id string) error
 }
 
 type screenImage struct {
-	PNG    []byte `json:"png_base64"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	PNG        []byte `json:"png_base64"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	DisplayKey string `json:"display_key"`
 }
 
 func requireReadyDevice(ctx context.Context, run runDeviceCommand, id string) error {
@@ -271,14 +308,21 @@ func readyDevice(ctx context.Context, run runDeviceCommand, id string) (device, 
 }
 
 func capture(ctx context.Context, run runDeviceCommand, id string) (screenImage, error) {
+	display, err := readPortraitDisplay(ctx, run, id)
+	if err != nil {
+		return screenImage{}, err
+	}
 	dir, err := os.MkdirTemp("", "artemis-ios-")
 	if err != nil {
 		return screenImage{}, err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "screen.png")
-	if _, err := run(ctx, "device", "capture", "screenshot", "--device", id,
-		"--destination", path, "--timeout", "15"); err != nil {
+	args := []string{"device", "capture", "screenshot", "--device", id, "--destination", path, "--timeout", "15"}
+	if display.UniqueID != "" {
+		args = append(args, "--display-unique-id", display.UniqueID)
+	}
+	if _, err := run(ctx, args...); err != nil {
 		return screenImage{}, err
 	}
 	img, err := os.ReadFile(path)
@@ -289,7 +333,15 @@ func capture(ctx context.Context, run runDeviceCommand, id string) (screenImage,
 	if err != nil {
 		return screenImage{}, fmt.Errorf("decode screenshot dimensions: %w", err)
 	}
-	return screenImage{PNG: img, Width: cfg.Width, Height: cfg.Height}, nil
+	current, err := readPortraitDisplay(ctx, run, id)
+	if err != nil {
+		return screenImage{}, err
+	}
+	w, h := display.size()
+	if current.key() != display.key() || cfg.Width != w || cfg.Height != h {
+		return screenImage{}, errors.New("iPhone display changed during screenshot; capture again")
+	}
+	return screenImage{PNG: img, Width: cfg.Width, Height: cfg.Height, DisplayKey: display.key()}, nil
 }
 
 func serve(in io.Reader, out io.Writer, run runDeviceCommand) error {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielpaulus/go-ios/ios/nskeyedarchiver"
 	"howett.net/plist"
@@ -91,6 +92,27 @@ func TestTapRequiresExplicitPixelCoordinates(t *testing.T) {
 	var got struct{ Error string }
 	if err := json.Unmarshal(output.Bytes(), &got); err != nil || !strings.Contains(got.Error, "pixel coordinates") {
 		t.Fatalf("expected a coordinate validation error: %s (%v)", output.String(), err)
+	}
+}
+
+func TestTapAndKeyRejectInvalidRequestsBeforeDeviceAccess(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		t.Fatalf("invalid input reached device: %q", args)
+		return nil, nil
+	}
+	for _, input := range []string{
+		`{"id":1,"method":"tap","device":"usb","x":1,"y":1,"times":0}`,
+		`{"id":1,"method":"tap","device":"usb","x":1,"y":1,"times":5,"duration_ms":3000}`,
+		`{"id":1,"method":"key","device":"usb","key":"app_switch"}`,
+	} {
+		var output bytes.Buffer
+		if err := serve(strings.NewReader(input+"\n"), &output, run); err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Error string }
+		if err := json.Unmarshal(output.Bytes(), &got); err != nil || got.Error == "" {
+			t.Fatalf("expected validation error: %s (%v)", output.String(), err)
+		}
 	}
 }
 
@@ -229,7 +251,7 @@ func TestSwipeRejectsStaleScreenshotAfterDisplayChange(t *testing.T) {
 		case "device info lockState":
 			return []byte(`{"result":{"passcodeRequired":false}}`), nil
 		case "device info displays":
-			return []byte(`{"result":{"displays":[{"displayId":2,"active":true,"primary":true,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":1,"active":false,"primary":false}]}}`), nil
+			return []byte(`{"result":{"displays":[{"displayId":2,"uniqueId":"inner","active":true,"primary":true,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":1,"active":false,"primary":false}]}}`), nil
 		default:
 			t.Fatalf("stale screenshot reached input: %q", args)
 			return nil, nil
@@ -248,7 +270,7 @@ func TestSwipeRejectsStaleScreenshotAfterDisplayChange(t *testing.T) {
 
 func TestPortraitDisplayAcceptsInactiveSecondaryDisplay(t *testing.T) {
 	run := func(_ context.Context, args ...string) ([]byte, error) {
-		return []byte(`{"result":{"displays":[{"displayId":1,"active":true,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":2,"active":false,"primary":false,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot90","backlightState":"off"}]}}`), nil
+		return []byte(`{"result":{"displays":[{"displayId":1,"uniqueId":"outer","active":true,"primary":true,"nativeSize":[1398,2034],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":2,"active":false,"primary":false,"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot90","backlightState":"off"}]}}`), nil
 	}
 	display, err := readPortraitDisplay(context.Background(), run, "usb")
 	if err != nil {
@@ -256,6 +278,88 @@ func TestPortraitDisplayAcceptsInactiveSecondaryDisplay(t *testing.T) {
 	}
 	if display.DisplayID != 1 || display.NativeSize != [2]int{1398, 2034} {
 		t.Fatalf("unexpected active primary display: %+v", display)
+	}
+}
+
+func TestActiveInnerDisplayUsesScreenshotGeometryAndTouchSurface(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		return []byte(`{"result":{"displays":[
+			{"displayId":1,"uniqueId":"outer","active":false,"primary":true},
+			{"displayId":2,"uniqueId":"inner","active":true,"primary":false,"bounds":[[0,0],[2007,2853]],"nativeSize":[1878,2670],"nativeOrientation":"rot0","currentOrientation":"rot90","backlightState":"activeOn"},
+			{"displayId":4,"type":{"wireless":{}}}
+		]}}`), nil
+	}
+	d, err := readPortraitDisplay(context.Background(), run, "usb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h := d.size()
+	if d.DisplayID != 2 || w != 2853 || h != 2007 {
+		t.Fatalf("unexpected display: %+v, size %dx%d", d, w, h)
+	}
+	point := d.panelPoint(pixelPoint{0, 0})
+	if point.X != pixelCenter(0, 2007) || point.Y != pixelCenter(2852, 2853) {
+		t.Fatalf("incorrect rotated touch: %+v", point)
+	}
+	var sent uint64
+	touch := &displayTouch{
+		surface: touchSurface(d.DisplayID), start: time.Now(), close: func() error { return nil },
+		send: func(data []byte, surface uint64) error {
+			sent = surface
+			return nil
+		},
+	}
+	if err := touch.TouchDown(point); err != nil {
+		t.Fatal(err)
+	}
+	if err := touch.Close(); err != nil || sent != 258 {
+		t.Fatalf("touch surface %d: %v", sent, err)
+	}
+}
+
+func TestDisplayTouchCoordinatesFollowOrientation(t *testing.T) {
+	for _, tt := range []struct {
+		orientation         string
+		width, height, x, y int
+	}{
+		{"rot0", 100, 200, 10, 20},
+		{"rot90", 200, 100, 20, 189},
+		{"rot180", 100, 200, 89, 179},
+		{"rot270", 200, 100, 79, 10},
+	} {
+		d := portraitDisplay{NativeSize: [2]int{100, 200}, NativeOrientation: "rot0", CurrentOrientation: tt.orientation}
+		w, h := d.size()
+		if w != tt.width || h != tt.height {
+			t.Fatalf("%s: wrong screenshot size %dx%d", tt.orientation, w, h)
+		}
+		got := d.panelPoint(pixelPoint{10, 20})
+		if got.X != pixelCenter(tt.x, 100) || got.Y != pixelCenter(tt.y, 200) {
+			t.Fatalf("%s: wrong touch point %+v", tt.orientation, got)
+		}
+	}
+}
+
+func TestSwipeRejectsDifferentDisplayWithSameDimensions(t *testing.T) {
+	run := func(_ context.Context, args ...string) ([]byte, error) {
+		switch strings.Join(args[:3], " ") {
+		case "list devices --json-output":
+			return []byte(readyListing), nil
+		case "device info lockState":
+			return []byte(`{"result":{"passcodeRequired":false}}`), nil
+		case "device info displays":
+			return []byte(`{"result":{"displays":[{"displayId":2,"uniqueId":"inner","active":true,"nativeSize":[100,200],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"}]}}`), nil
+		default:
+			t.Fatalf("stale input reached device: %q", args)
+			return nil, nil
+		}
+	}
+	var output bytes.Buffer
+	input := `{"id":1,"method":"tap","device":"usb","x":10,"y":20,"screenshot_width":100,"screenshot_height":200,"display_key":"outer:1:rot0:rot0:100x200"}` + "\n"
+	if err := serve(strings.NewReader(input), &output, run); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "display changed") {
+		t.Fatalf("expected stale display error: %s", output.String())
 	}
 }
 
@@ -447,6 +551,9 @@ func TestScreenshotReturnsPNGAndPixelDimensions(t *testing.T) {
 		if args[0] == "list" {
 			return []byte(readyListing), nil
 		}
+		if strings.Join(args[:3], " ") == "device info displays" {
+			return []byte(`{"result":{"displays":[{"displayId":1,"primary":true,"nativeSize":[3,5],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"}]}}`), nil
+		}
 		if len(args) != 9 || strings.Join(args[:6], " ") != "device capture screenshot --device usb --destination" {
 			return nil, errors.New("unexpected capture command")
 		}
@@ -476,6 +583,42 @@ func TestScreenshotReturnsPNGAndPixelDimensions(t *testing.T) {
 	}
 	if _, err := png.Decode(bytes.NewReader(got.Result.PNG)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestScreenshotCapturesActiveDisplayAndRejectsFoldDuringCapture(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		reads := 0
+		run := func(_ context.Context, args ...string) ([]byte, error) {
+			switch strings.Join(args[:3], " ") {
+			case "device info displays":
+				reads++
+				if changed && reads > 1 {
+					return []byte(`{"result":{"displays":[{"displayId":1,"uniqueId":"outer","active":true,"nativeSize":[3,5],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"},{"displayId":2,"active":false}]}}`), nil
+				}
+				return []byte(`{"result":{"displays":[{"displayId":1,"active":false},{"displayId":2,"uniqueId":"inner","active":true,"nativeSize":[3,5],"nativeOrientation":"rot0","currentOrientation":"rot0","backlightState":"activeOn"}]}}`), nil
+			case "device capture screenshot":
+				if len(args) != 11 || args[9] != "--display-unique-id" || args[10] != "inner" {
+					t.Fatalf("wrong screenshot display: %q", args)
+				}
+				file, err := os.Create(args[6])
+				if err != nil {
+					return nil, err
+				}
+				defer file.Close()
+				return nil, png.Encode(file, image.NewRGBA(image.Rect(0, 0, 3, 5)))
+			default:
+				t.Fatalf("unexpected command: %q", args)
+				return nil, nil
+			}
+		}
+		img, err := capture(context.Background(), run, "usb")
+		if changed && (err == nil || !strings.Contains(err.Error(), "changed")) {
+			t.Fatalf("expected changed display error, got %v", err)
+		}
+		if !changed && (err != nil || img.DisplayKey != "inner:2:rot0:rot0:3x5") {
+			t.Fatalf("unexpected screenshot identity %q: %v", img.DisplayKey, err)
+		}
 	}
 }
 

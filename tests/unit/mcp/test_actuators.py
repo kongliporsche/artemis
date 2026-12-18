@@ -15,6 +15,8 @@
 """Actuator layer tests: coordinate conversion, message parity, driver dispatch."""
 
 import pytest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from artemis.mcp.action_manifest import DEVICE_ACTIONS
 from artemis.mcp.action_types import ActionCode
@@ -89,6 +91,19 @@ async def test_press_key_rejects_empty_key(actuator):
     res = await actuator.press_key("")
     assert not res.ok
     assert res.code is ActionCode.INVALID_ARGS
+
+
+@pytest.mark.asyncio
+async def test_ios_capabilities_and_key_semantics():
+    ctx = SimpleNamespace(device=SimpleNamespace(mobile_platform="ios"))
+    controller = SimpleNamespace(press_key=AsyncMock(return_value=True))
+    actuator = AdbActuator(ctx, controller)
+    assert {"long_press", "press_key"} <= actuator.capabilities()
+    assert (await actuator.press_key("KEYCODE_BACK")).ok
+    controller.press_key.assert_awaited_once_with("back")
+    assert not (await actuator.press_key("APP_SWITCH")).ok
+    controller.press_key.return_value = False
+    assert not (await actuator.press_key("HOME")).ok
 
 
 @pytest.mark.asyncio

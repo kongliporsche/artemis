@@ -26,9 +26,10 @@ type axElement struct {
 }
 
 type axSnapshot struct {
-	Elements []axElement `json:"elements"`
-	Width    int         `json:"width"`
-	Height   int         `json:"height"`
+	Elements   []axElement `json:"elements"`
+	Width      int         `json:"width"`
+	Height     int         `json:"height"`
+	DisplayKey string      `json:"display_key"`
 }
 
 type axPushes chan dtx.Message
@@ -59,6 +60,9 @@ func readAccessibility(ctx context.Context, run runDeviceCommand, id string) (ax
 	}
 	if display.PointScale <= 0 || !finite(display.PointScale) {
 		return axSnapshot{}, errors.New("iPhone display does not report a valid accessibility scale")
+	}
+	if display.DisplayID > 1 || display.CurrentOrientation != "rot0" || display.NativeOrientation != "rot0" {
+		return axSnapshot{}, errors.New("accessibility bounds are unavailable for this iPhone display or orientation")
 	}
 	entry, err := findUSBDevice(dev)
 	if err != nil {
@@ -116,8 +120,8 @@ func readAccessibility(ctx context.Context, run runDeviceCommand, id string) (ax
 	if err := channel.MethodCallAsync("clientNeedsAccessibility:", true); err != nil {
 		return axSnapshot{}, err
 	}
-	width, height := display.NativeSize[0], display.NativeSize[1]
-	snapshot := axSnapshot{Width: width, Height: height}
+	width, height := display.size()
+	snapshot := axSnapshot{Width: width, Height: height, DisplayKey: display.key()}
 	var settle <-chan time.Time
 	for {
 		select {
@@ -126,7 +130,17 @@ func readAccessibility(ctx context.Context, run runDeviceCommand, id string) (ax
 		case <-conn.Closed():
 			return axSnapshot{}, errors.New("iPhone accessibility connection closed")
 		case <-settle:
-			return snapshot, requireUnlocked(ctx, run, id)
+			if err := requireUnlocked(ctx, run, id); err != nil {
+				return axSnapshot{}, err
+			}
+			current, err := readPortraitDisplay(ctx, run, id)
+			if err != nil {
+				return axSnapshot{}, err
+			}
+			if current.key() != display.key() {
+				return axSnapshot{}, errors.New("iPhone display changed during accessibility capture")
+			}
+			return snapshot, nil
 		case msg := <-pushes:
 			tree := decodeAXPush(msg.Auxiliary.GetArguments())
 			elements := visibleAXElements(tree, width, height, display.PointScale)
