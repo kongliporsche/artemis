@@ -21,7 +21,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
         self._last_screenshot_size: tuple[int, int] | None = None
         self._last_display_key: str | None = None
         self._helper = os.environ.get("ARTEMIS_IOS_HELPER", "artemis-ios")
-        self.accessibility_enabled = os.environ.get("ARTEMIS_IOS_ACCESSIBILITY") == "1"
+        self.accessibility_enabled = os.environ.get("ARTEMIS_IOS_ACCESSIBILITY", "1") == "1"
 
     @property
     def device_id(self) -> str:
@@ -112,6 +112,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
 
     async def get_screen_data(self, skip_settling: bool = False) -> ScreenData:
         elements = []
+        hierarchy_ok = True
         if self.accessibility_enabled:
             accessibility = asyncio.create_task(self._call("accessibility"))
             try:
@@ -119,9 +120,14 @@ class IOSDeviceDriver(BaseDeviceDriver):
                 shot_size = (shot["width"], shot["height"])
                 try:
                     snapshot = await accessibility
-                    elements = self._accessibility_elements(snapshot, shot_size, shot.get("display_key"))
+                    elements = self._accessibility_elements(
+                        snapshot, shot_size, shot.get("display_key")
+                    )
                 except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
-                    logger.warning(f"iOS accessibility unavailable; continuing with screenshot: {exc}")
+                    logger.warning(
+                        f"iOS accessibility unavailable; continuing with screenshot: {exc}"
+                    )
+                    hierarchy_ok = False
             finally:
                 if not accessibility.done():
                     accessibility.cancel()
@@ -136,6 +142,7 @@ class IOSDeviceDriver(BaseDeviceDriver):
             height=shot["height"],
             platform="ios",
             ui_elements=elements,
+            hierarchy_ok=hierarchy_ok,
         )
         self._size = shot_size
         self._last_screenshot_size = shot_size
@@ -154,10 +161,18 @@ class IOSDeviceDriver(BaseDeviceDriver):
     async def tap(
         self, x: int, y: int, duration_ms: int = 100, times: int = 1, delay_ms: int = 100
     ) -> bool:
-        return await self._call(
-            "tap", x=x, y=y, duration_ms=duration_ms, times=times, delay_ms=delay_ms,
-            **self._screenshot_dimensions(),
-        ) is True
+        return (
+            await self._call(
+                "tap",
+                x=x,
+                y=y,
+                duration_ms=duration_ms,
+                times=times,
+                delay_ms=delay_ms,
+                **self._screenshot_dimensions(),
+            )
+            is True
+        )
 
     async def launch_app(self, package_name: str) -> bool:
         return await self._call("launch", bundle_id=package_name) is True
@@ -170,7 +185,12 @@ class IOSDeviceDriver(BaseDeviceDriver):
     ) -> bool:
         return (
             await self._call(
-                "swipe", x=start_x, y=start_y, end_x=end_x, end_y=end_y, duration_ms=duration_ms,
+                "swipe",
+                x=start_x,
+                y=start_y,
+                end_x=end_x,
+                end_y=end_y,
+                duration_ms=duration_ms,
                 **self._screenshot_dimensions(),
             )
             is True

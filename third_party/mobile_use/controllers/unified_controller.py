@@ -166,6 +166,7 @@ class UnifiedMobileControllerBase:
         return ScreenDataResponse(
             base64=data.screenshot_base64,
             elements=data.ui_elements or [],
+            hierarchy_ok=data.hierarchy_ok,
             width=data.width,
             height=data.height,
             platform=data.platform,

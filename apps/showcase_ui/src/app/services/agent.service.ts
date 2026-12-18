@@ -56,7 +56,7 @@ export interface StartupProgressEvent {
 
 export interface TaskDevice {
   serial: string;
-  platform: 'android' | 'ios';
+  platform: 'android' | 'ios' | 'harmonyos';
   state: string;
   model: string | null;
   product?: string | null;
@@ -67,6 +67,8 @@ export interface TaskDeviceReport {
   devices: TaskDevice[];
   ios_usb_support?: 'available' | 'unsupported_host' | 'cloud_mode' | 'helper_missing';
   ios_error?: string;
+  harmonyos_usb_support?: 'available' | 'unsupported_host' | 'cloud_mode' | 'hdc_missing';
+  harmonyos_error?: string;
 }
 
 interface SessionVideoResponse {

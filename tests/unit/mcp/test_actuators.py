@@ -14,9 +14,10 @@
 
 """Actuator layer tests: coordinate conversion, message parity, driver dispatch."""
 
-import pytest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from artemis.mcp.action_manifest import DEVICE_ACTIONS
 from artemis.mcp.action_types import ActionCode
@@ -147,6 +148,23 @@ async def test_wait_for_delay(actuator):
 def test_partial_capabilities_are_reported():
     partial = MockActuator(capabilities=frozenset({"click_sequence"}))
     assert partial.capabilities() == frozenset({"click_sequence"})
+
+
+@pytest.mark.asyncio
+async def test_harmony_actuator_uses_driver_input_without_android_key_events():
+    ctx = SimpleNamespace(
+        device=SimpleNamespace(mobile_platform="harmonyos", device_width=1000, device_height=2000)
+    )
+    controller = SimpleNamespace(
+        type_text=AsyncMock(return_value=True), go_back=AsyncMock(return_value=False)
+    )
+    actuator = AdbActuator(ctx, controller=controller)
+
+    assert "long_press" not in actuator.capabilities()
+    result = await actuator.input_text("中文", clear_exist=False)
+    assert result.ok
+    controller.type_text.assert_awaited_once_with("中文", clear_existing=False)
+    assert not (await actuator.press_key("back")).ok
 
 
 @pytest.mark.asyncio

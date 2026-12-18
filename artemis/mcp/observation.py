@@ -77,7 +77,7 @@ async def observe(
     xml_hierarchy = None
     ocr_results = ocr_results or []
     elements: list[dict] = []
-    hierarchy_ok = True
+    hierarchy_ok = getattr(device_data, "hierarchy_ok", True)
     width = height = None
     try:
         xml_hierarchy = device_data.elements

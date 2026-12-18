@@ -104,6 +104,18 @@ cd artemis
 
 > **Tip**: Opens `http://localhost:8000` in your default browser with a device connection wizard, live screen mirroring, prompt sandbox, and execution replays. You can also run directly from CLI: `uv run artemis run "Open Settings, find Battery and tell me current level" --profile flash`.
 
+### HarmonyOS NEXT USB preview
+
+On the Mac running Artemis, install the HarmonyOS SDK and add `hdc` to `PATH`, or set `ARTEMIS_HDC` to its absolute executable path in the environment or the project's `.env` file. Restart Artemis after changing `.env`. Enable developer mode and USB debugging on the unlocked phone, connect it with a data cable, and authorize debugging. In the web console, select **System Setup & Prerequisites → HarmonyOS NEXT USB**, refresh, and choose the device. CLI users can select `--device-serial harmonyos:<HDC-target-ID>`. HDC target identifiers alone do not prove the transport is USB: disable wireless debugging and verify the cable connection.
+
+The preview supports screenshots, taps, swipes, selected keys, text append, and launching installed apps by bundle ID. Text replacement, long press, live video, recording, APK installation, and app locking are not supported. Screen observation uses task-step screenshots. Validate behavior on the target device, as HDC capabilities vary by system version.
+
+For screen observation, Artemis prioritizes the native `uitest dumpLayout` accessibility hierarchy through HDC; no separate helper app is required. If the dump fails or its dimensions do not match the screenshot, Artemis logs a warning and continues with the screenshot. If no accessibility text is available, configured OCR can be used instead. The screenshot and hierarchy are captured separately, so a changing screen can produce stale elements. Layouts may contain sensitive on-screen text and are handled like other task observation data.
+
+### iOS USB accessibility
+
+iOS screen observation also prioritizes accessibility text by default. Set `ARTEMIS_IOS_ACCESSIBILITY=0` to disable it; if it is unavailable, Artemis retains the screenshot and can fall back to configured OCR. The iOS helper's accessibility support remains experimental.
+
 <a id="mcp-setup"></a>
 <a id="mcp"></a>
 <details>

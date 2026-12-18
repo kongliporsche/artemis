@@ -112,6 +112,14 @@ class AdbActuator:
     # --- Contract --------------------------------------------------------------------
 
     def capabilities(self) -> frozenset[str]:
+        if getattr(self.ctx.device, "mobile_platform", None) == "harmonyos":
+            return DEVICE_ACTIONS - {
+                "long_press",
+                "open_link",
+                "wait_for_text",
+                "erase_one_char",
+                "focus_and_clear_text",
+            }
         if getattr(self.ctx.device, "mobile_platform", None) == "ios":
             return DEVICE_ACTIONS - {
                 "open_link",
@@ -199,16 +207,18 @@ class AdbActuator:
         target: tuple[int, int] | None = None,
         clear_exist: bool = True,
     ) -> ActionResult:
-        if self.ctx.device.mobile_platform == "ios":
+        if self.ctx.device.mobile_platform in ("ios", "harmonyos"):
+            platform = "iOS" if self.ctx.device.mobile_platform == "ios" else "HarmonyOS"
             coords = list(target) if target is not None else None
             if target is not None:
                 focus = await self.click(*target)
                 if not focus.ok:
                     return ActionResult.failure("input_text", "Could not tap the input field.")
             if not await self.controller.type_text(text, clear_existing=clear_exist):
-                return ActionResult.failure("input_text", "iOS keyboard input failed.")
+                return ActionResult.failure("input_text", f"{platform} keyboard input failed.")
             return ActionResult.success(
-                "input_text", "Sent text to the focused iOS field. Verify it visually.",
+                "input_text",
+                f"Sent text to the focused {platform} field. Verify it visually.",
                 normalized_coordinates=coords,
             )
         coords = None
@@ -291,11 +301,14 @@ class AdbActuator:
             return ActionResult.success("press_key", f"Sent iOS '{key_str}' input. Verify it visually.")
 
         if key_str == "back" and hasattr(self.controller, "go_back"):
-            await self.controller.go_back()
+            if not await self.controller.go_back():
+                return ActionResult.failure("press_key", "Could not press Back.")
         elif key_str == "home" and hasattr(self.controller, "go_home"):
-            await self.controller.go_home()
+            if not await self.controller.go_home():
+                return ActionResult.failure("press_key", "Could not press Home.")
         elif key_str == "enter" and hasattr(self.controller, "press_enter"):
-            await self.controller.press_enter()
+            if not await self.controller.press_enter():
+                return ActionResult.failure("press_key", "Could not press Enter.")
         elif hasattr(self.controller, "press_key"):
             # Pass unrecognized keycodes through verbatim (KEYCODE_* names, numeric
             # codes): the driver resolves or forwards them, matching the historical
@@ -314,9 +327,11 @@ class AdbActuator:
         return ActionResult.success("press_key", f"Pressed key '{key}'.")
 
     async def manage_app(self, action: str, app_name: str) -> ActionResult:
-        if self.ctx.device.mobile_platform == "ios":
+        if self.ctx.device.mobile_platform in ("ios", "harmonyos"):
             if action.lower() != "launch":
-                return ActionResult.failure("manage_app", "iOS only supports launching apps.")
+                return ActionResult.failure(
+                    "manage_app", "Only launching apps is supported on this platform."
+                )
             if not await self.controller.launch_app(app_name):
                 return ActionResult.failure("manage_app", f"Could not launch '{app_name}'.")
             return ActionResult.success("manage_app", f"Launched '{app_name}'. Verify it visually.")

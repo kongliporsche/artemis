@@ -312,11 +312,17 @@ printf '%s\n' '{"id":1,"method":"list"}' | go -C artemis/drivers/ios/helper run 
 
 试验性文本输入：先聚焦测试 App 的输入框，再发送 `{"id":6,"method":"type","device":"<设备 ID>","text":"Artemis 27","clear_existing":true}`。支持最多 128 个可打印 ASCII 字符，要求使用美式硬件键盘布局；`clear_existing` 会先发送全选和删除。不使用剪贴板，也不会按下回车提交。
 
-**无障碍读取（实验性）**：发送 `{"id":7,"method":"accessibility","device":"<设备 ID>"}` 可通过 USB 直接读取 iOS 前台界面的可见控件标签、边界及设备提供的焦点状态，无需截图、OCR 或手机端辅助 App。它要求手机已解锁、亮屏且竖持，不返回文本框的可编辑值。重建 helper 后，在启动 Artemis 或 Web 服务前设置 `ARTEMIS_IOS_ACCESSIBILITY=1`，任务有可用的无障碍元素时优先使用它们；如果服务不可用，继续使用原有截图路径。步骤截图照常保留。
+**无障碍读取（实验性）**：发送 `{"id":7,"method":"accessibility","device":"<设备 ID>"}` 可通过 USB 直接读取 iOS 前台界面的可见控件标签、边界及设备提供的焦点状态，无需手机端辅助 App。它要求手机已解锁、亮屏且竖持，不返回文本框的可编辑值。重建 helper 后，Artemis 默认优先使用可用的无障碍文本；设置 `ARTEMIS_IOS_ACCESSIBILITY=0` 可禁用。服务不可用时继续使用截图，未获取到无障碍文本时可回退到已配置的 OCR。步骤截图照常保留。
 
 通过 Python 驱动使用时，先运行 `go -C artemis/drivers/ios/helper build -o /tmp/artemis-ios .`，设置 `ARTEMIS_IOS_HELPER=/tmp/artemis-ios`，再以 `mobile_platform="ios"` 和上述设备 ID 构建 `DeviceContext`。当前驱动支持截图、启动 App、试验性单击、滑动和文本输入，不支持录屏。
 
 通过 Web 控制台使用时，打开 **System Setup & Prerequisites → iOS USB**，检查服务端 helper、USB 信任和开发者模式。若 helper 未配置，页面会提供构建和重启命令。刚接入设备时可点 **Refresh Devices**，设备就绪后点 **Use this iPhone** 进入 Launcher，也可直接从 Launcher 的 **Device** 列表选择设备。iOS 不需要 ADB 或视频工具链。保持手机解锁、亮屏，可在目标中写已安装 App 的名称或 Bundle ID，例如「打开设置」。名称需与安装信息或桌面显示名称完全匹配；若同名请使用 Bundle ID，且仅在 App 资源库中的本地化名称可能无法识别。iOS 支持点击、连击、长按、滑动及返回手势；Home 发送设备按键，返回手势是否有效取决于当前 App。Enter 和 Delete 通过虚拟键盘发送，输入文本暂只支持美式键盘布局的可打印 ASCII。App 切换键及 Android 专属按键不支持。工作区复用任务状态、停止按钮和步骤截图，不提供 iOS 直播、录屏、APK 安装或 App 锁定。列表中的就绪状态仅代表开发者服务可用，提交任务时仍会检查锁屏状态。
+
+**HarmonyOS NEXT USB（开发预览）**：在运行 Artemis 的 Mac 上安装 HarmonyOS SDK，并将 `hdc` 加入启动 Artemis 的进程的 `PATH`，或在环境变量或项目根目录的 `.env` 中将 `ARTEMIS_HDC` 设置为可执行文件的绝对路径。修改 `.env` 后重启 Artemis。手机开启开发者模式和 USB 调试，以数据线连接并确认授权，在 Web 控制台选择 **System Setup & Prerequisites → HarmonyOS NEXT USB**，刷新并选择设备。也可在 CLI 使用 `--device-serial harmonyos:<HDC目标ID>`。HDC 的目标 ID 不能充分证明连接类型；请关闭无线调试并确认使用 USB。
+
+该预览使用 HDC 截图、单击、滑动、部分按键、文本追加和预装应用 Bundle ID 启动；文本替换、长按、录屏和实时画面暂不支持，任务页面显示步骤截图。不同系统版本和设备的命令行为可能不同；使用前请在目标设备上验证。保持手机解锁，目标中提供预装应用的 Bundle ID；不支持 APK 安装或 App 锁定。
+
+页面观察默认通过 HDC 的原生 `uitest dumpLayout` 优先读取辅助树，无需单独安装辅助应用。读取失败或辅助树尺寸与截图不一致时会记录警告并继续使用截图；未获取到无障碍文本时可回退到已配置的 OCR。截图与辅助树分别采集，页面变化时元素可能过期；辅助树可能包含敏感页面文字，会按其他任务观察数据处理。
 - [ ] **端侧轻量化模型**：支持离线运行的轻量级 Edge VLM，实现低延迟与隐私安全的本地自动化。
 - [ ] **实时语音双工交互**：支持自然语音下发任务与实时打断（Barge-in）控制。
 

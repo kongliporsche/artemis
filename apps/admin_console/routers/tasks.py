@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from artemis.core.diagnostics import readiness_engine
+from artemis.drivers.harmonyos.harmonyos_driver import HARMONY_SERIAL_PREFIX
 from artemis.drivers.ios.ios_driver import IOS_SERIAL_PREFIX
 from artemis.runtime import DeviceExecutionLock, device_pool
 
@@ -121,13 +122,14 @@ async def run_task(request: RunRequest):
     # an indeterminate one (adb blip, startup) lets the submission queue and
     # fail downstream with a clear error instead.
     is_ios = (request.device_serial or "").startswith(IOS_SERIAL_PREFIX)
-    if is_ios and (request.app_path or request.locked_app_package):
+    is_harmonyos = (request.device_serial or "").startswith(HARMONY_SERIAL_PREFIX)
+    if (is_ios or is_harmonyos) and (request.app_path or request.locked_app_package):
         raise HTTPException(
             status_code=400,
-            detail="Use a preinstalled iOS app and specify its bundle ID in the task goal. "
+            detail="Use a preinstalled app and specify its bundle ID in the task goal. "
             "APK installation and app locking are Android-only.",
         )
-    if request.device_serial and not is_ios:
+    if request.device_serial and not (is_ios or is_harmonyos):
         try:
             rejection = await device_pool.validate_explicit_serial_async(request.device_serial)
         except Exception:
@@ -151,7 +153,7 @@ async def run_task(request: RunRequest):
     target_serial = request.device_serial
     device_probe = (
         None
-        if is_ios
+        if is_ios or is_harmonyos
         else await readiness_engine.run_device_submission_probe(target_serial=target_serial)
     )
     if device_probe and device_probe.summary in {"Device Locked", "Lock State Unknown"}:
@@ -213,25 +215,29 @@ async def get_run_defaults():
 async def list_devices():
     """List devices and explain whether this server supports iOS USB discovery."""
     ios_usb_support = device_pool.ios_usb_support()
-    devices, ios_devices = await asyncio.gather(
+    harmonyos_usb_support = device_pool.harmonyos_usb_support()
+    devices, ios_devices, harmonyos_devices = await asyncio.gather(
         device_pool.list_devices_async(),
         device_pool.list_ios_devices_async(),
+        device_pool.list_harmonyos_devices_async(),
         return_exceptions=True,
     )
     if isinstance(devices, BaseException):
         raise devices
-    if isinstance(ios_devices, (OSError, RuntimeError, ValueError, TimeoutError)):
-        return {
-            "devices": [d.to_dict() for d in devices],
-            "ios_usb_support": ios_usb_support,
-            "ios_error": str(ios_devices),
-        }
-    if isinstance(ios_devices, BaseException):
-        raise ios_devices
-    return {
-        "devices": [d.to_dict() for d in devices + ios_devices],
+    report: dict[str, Any] = {
         "ios_usb_support": ios_usb_support,
+        "harmonyos_usb_support": harmonyos_usb_support,
     }
+    all_devices = list(devices)
+    for platform, result in (("ios", ios_devices), ("harmonyos", harmonyos_devices)):
+        if isinstance(result, (OSError, RuntimeError, ValueError, TimeoutError)):
+            report[f"{platform}_error"] = str(result)
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            all_devices.extend(result)
+    report["devices"] = [d.to_dict() for d in all_devices]
+    return report
 
 
 @router.post("/api/stop")
